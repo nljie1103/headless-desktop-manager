@@ -52,6 +52,7 @@
 6.10|new:rustdesk-status
 6.11|new:rustdesk-permissions
 6.12|new:rustdesk-permission-diagnose
+6.13|new:rustdesk-local
 7.1|7.8.1
 7.2|new:rustdesk-server
 7.3|new:id-server-status

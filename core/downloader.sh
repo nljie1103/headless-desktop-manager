@@ -2,6 +2,8 @@
 # HTTPS-only download and SHA256 validation. Never execute downloaded code from JSON.
 hdm_download_verified() {
   local url=$1 target=$2 digest=$3 asset_id=${4:-} host tmp api_url=''
+  local -a meter=(--silent)
+  if [[ -t 2 && ${TERM:-dumb} != dumb && ${HDM_NO_PROGRESS:-0} != 1 ]]; then meter=(); fi
   [[ $url == https://* && $digest =~ ^[0-9a-fA-F]{64}$ ]] || { hdm_error '必须为 HTTPS URL 和已知 SHA256'; return 1; }
   host=${url#https://}; host=${host%%/*}
   case "$host" in github.com|objects.githubusercontent.com|release-assets.githubusercontent.com|github-releases.githubusercontent.com|raw.githubusercontent.com) ;; *) hdm_error "下载主机不在许可名单：$host"; return 1;; esac
@@ -15,7 +17,7 @@ hdm_download_verified() {
   mkdir -p "$(dirname -- "$target")"
   tmp=$(mktemp "${target}.tmp.XXXXXX") || return 1
   hdm_info "正在下载验证过的资产：$host/$(basename -- "$target")"
-  if ! curl --fail --location --show-error --silent --proto '=https' --proto-redir '=https' --tlsv1.2 \
+  if ! curl --fail --location --show-error "${meter[@]}" --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --connect-timeout 12 --max-time 180 --retry 1 --retry-delay 1 -o "$tmp" "$url"; then
     if [[ -z $api_url ]]; then
       rm -f -- "$tmp"
@@ -24,7 +26,7 @@ hdm_download_verified() {
     fi
     hdm_warn 'Release 直链连接失败，改用 GitHub API 下载同一资产；仍使用同一 SHA256 校验。'
     : > "$tmp"
-    if ! curl --fail --location --show-error --silent --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    if ! curl --fail --location --show-error "${meter[@]}" --proto '=https' --proto-redir '=https' --tlsv1.2 \
         --connect-timeout 12 --max-time 180 --retry 2 --retry-delay 1 \
         -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
         -H 'User-Agent: HDM-release-updater' -o "$tmp" "$api_url"; then

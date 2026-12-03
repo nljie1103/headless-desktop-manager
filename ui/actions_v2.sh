@@ -74,6 +74,7 @@ hdm_v2_dm_service() {
   local action=$1 selected
   case "$action" in start|stop|restart|enable|disable) ;; *) return 2 ;; esac
   hdm_root && hdm_guard_platform || return 1
+  if hdm_container_mode; then hdm_warn "无 systemd 模式：请使用图形会话菜单启动独立桌面。"; return 2; fi
   if ! hdm_has systemctl; then hdm_warn '当前系统不支持 systemd 服务管理。'; return 2; fi
   selected=$(hdm_v2_default_dm)
   case "$selected" in
@@ -129,6 +130,7 @@ hdm_v2_rustdesk_service() {
   local action=$1
   case "$action" in start|stop|restart|enable|disable) ;; *) return 2 ;; esac
   hdm_root && hdm_guard_platform || return 1
+  if hdm_container_mode; then hdm_container_rustdesk_service "$action"; return $?; fi
   hdm_has systemctl || { hdm_warn '当前系统没有 systemctl，无法管理 RustDesk 服务。'; return 2; }
   hdm_installed rustdesk || { hdm_warn 'RustDesk 尚未安装，请先选择安装。'; return 2; }
   case "$action" in
@@ -268,10 +270,10 @@ hdm_v2_dispatch() {
     rustdesk-restart) hdm_v2_rustdesk_service restart ;;
     rustdesk-autostart-on) hdm_v2_rustdesk_service enable ;;
     rustdesk-autostart-off) hdm_v2_rustdesk_service disable ;;
-    rustdesk-server) hdm_rustdesk_server_wizard ;;
-    rustdesk-password) hdm_rustdesk_password ;;
+    rustdesk-server) if hdm_container_mode; then hdm_warn "请在容器 RustDesk 客户端配置 ID/中继服务器；系统服务配置事务未适配。"; return 2; else hdm_rustdesk_server_wizard; fi ;;
+    rustdesk-password) if hdm_container_mode; then hdm_container_run rustdesk-password; else hdm_rustdesk_password; fi ;;
     rustdesk-status) hdm_rustdesk_status ;;
-    rustdesk-permissions) hdm_rustdesk_permissions_menu ;;
+    rustdesk-permissions) if hdm_container_mode; then hdm_warn "容器客户端权限请在其图形窗口设置；系统服务权限事务不适用于此模式。"; return 2; else hdm_rustdesk_permissions_menu; fi ;;
     rustdesk-permission-diagnose) hdm_rustdesk_permission_report ;;
     dm-install-lightdm) hdm_v2_display_manager_install_lightdm ;;
     dm-uninstall-preview-gdm) hdm_action_remove_preview gdm3 ;;
@@ -298,19 +300,20 @@ hdm_v2_dispatch() {
     dm-restart) hdm_v2_dm_service restart ;;
     dm-autostart-on) hdm_v2_dm_service enable ;;
     dm-autostart-off) hdm_v2_dm_service disable ;;
-    session-list) hdm_session_list_graphical ;;
-    session-detail) hdm_session_show_detail ;;
+    session-list) if hdm_container_mode; then hdm_container_run status; else hdm_session_list_graphical; fi ;;
+    session-detail) if hdm_container_mode; then hdm_container_run status; else hdm_session_show_detail; fi ;;
     session-logs) hdm_session_greeter_logs ;;
-    session-terminate) hdm_session_terminate_graphical ;;
-    session-prepare) hdm_session_prepare_login ;;
-    session-select) hdm_session_select_default ;;
+    session-terminate) if hdm_container_mode; then hdm_container_stop; else hdm_session_terminate_graphical; fi ;;
+    session-prepare) if hdm_container_mode; then hdm_container_prepare; else hdm_session_prepare_login; fi ;;
+    session-select) if hdm_container_mode; then hdm_warn "在菜单 5 → 2 选择独立 X11 桌面。"; else hdm_session_select_default; fi ;;
     protocol-status) hdm_session_protocol_report ;;
-    protocol-select-wayland) hdm_v2_protocol_select_wayland ;;
+    protocol-select-wayland) if hdm_container_mode; then hdm_warn "无 systemd 实验模式目前仅支持 X11。"; return 2; else hdm_v2_protocol_select_wayland; fi ;;
     protocol-install-xorg) hdm_pkg_install xorg xserver-xorg-core ;;
     id-server-status) hdm_rustdesk_server_status ;;
     protocol-guide) hdm_v2_protocol_info ;;
     rustdesk-install) hdm_v2_rustdesk_install ;;
     rustdesk-update) hdm_v2_rustdesk_install ;;
+    rustdesk-local) hdm_rustdesk_install_local ;;
     rustdesk-remove) hdm_rustdesk_uninstall ;;
     script-update) hdm_v2_update_release ;;
     script-uninstall-preview) hdm_v2_uninstall_preview ;;

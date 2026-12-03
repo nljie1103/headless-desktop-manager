@@ -36,6 +36,17 @@ PY
   return 1
 }
 hdm_readiness_report() {
+  if hdm_container_mode; then
+    HDM_READINESS_MISSING=0
+    printf 'HDM 无 systemd 容器模式（实验性 X11）\n'
+    hdm_readiness_pkg xvfb 'Xvfb'
+    hdm_readiness_pkg xauth 'X11 授权'
+    hdm_readiness_pkg dbus 'D-Bus'
+    hdm_readiness_pkg rustdesk 'RustDesk 客户端'
+    hdm_container_run status
+    printf 'GDM3 / LightDM 非此模式必需；远程画面、键鼠、认证须实测。\n'
+    return 0
+  fi
   local desktop installed_desktop active_desktop connector session gnome_session svc mem_kib user_profile user_file='' preferred
   HDM_READINESS_MISSING=0
   installed_desktop=$(hdm_env_desktop_kind)

@@ -5,6 +5,7 @@ hdm_failure_reason() {
   local file=${1:-} code=${2:-1}
   [[ -r $file ]] || { printf '未知错误（退出码 %s）' "$code"; return; }
   if grep -Eqi 'No space left on device|not enough free space|write error.*space|磁盘空间不足|空间不足' "$file"; then printf '磁盘空间不足'
+  elif grep -Eqi '403[[:space:]]+Forbidden|Failed to fetch.*403|403[[:space:]]+拒绝' "$file"; then printf '下载被服务器拒绝（HTTP 403），请检查系统软件源或网络；HDM 不关闭签名校验'
   elif grep -Eqi 'BADSIG|NO_PUBKEY|EXPKEYSIG|GPG error|not signed|signature verification|Hash Sum mismatch' "$file"; then printf '软件源签名/完整性校验失败（已停止，不绕过校验）'
   elif grep -Eqi 'Temporary failure resolving|Could not resolve|Name or service not known|Name resolution|Could not resolve host' "$file"; then printf '网络/DNS 解析失败'
   elif grep -Eqi 'timed out|Timeout was reached|Connection timed out|Operation too slow' "$file" || [[ $code == 124 ]]; then printf '网络连接超时'
@@ -27,6 +28,17 @@ hdm_operation_exec() {
   if [[ ${HDM_DEBUG_INSTALL:-0} == 1 ]]; then
     "$@" 2>&1 | tee -a "$log"
     return "${PIPESTATUS[0]}"
+  fi
+  # APT already computes real bytes, transfer rate, ETA and dpkg progress.
+  # Keep non-interactive callers quiet; do not invent metrics by counting lines.
+  if [[ -t 1 && ${TERM:-dumb} != dumb && ${HDM_NO_PROGRESS:-0} != 1 ]]; then
+    local arg
+    for arg in "$@"; do
+      if [[ $arg == apt-get ]]; then
+        python3 "$HDM_ROOT/core/terminal_progress.py" "$log" "$@"
+        return $?
+      fi
+    done
   fi
   "$@" >>"$log" 2>&1
 }

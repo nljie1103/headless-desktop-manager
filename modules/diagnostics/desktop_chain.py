@@ -416,8 +416,146 @@ def build(report: dict, signals: dict) -> list[Node]:
     return [output, dm_node, protocol, desk, user_session, rustdesk, identifier]
 
 
+def non_systemd():
+    try:
+        if Path("/proc/1/comm").read_text().strip() == "systemd":
+            return False
+        result = subprocess.run(["systemctl", "is-system-running"], capture_output=True,
+                                text=True, timeout=3, check=False)
+        return result.stdout.strip() not in ("running", "degraded", "starting", "initializing", "maintenance", "stopping")
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
+def container_nodes(report):
+    # Read only root-owned process records; never query the wrong RustDesk account.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container"))
+    import runtime
+    readable = os.geteuid() == 0
+    desktop = runtime.read_record("desktop") if readable else None
+    active = bool(desktop and runtime.ready("desktop"))
+    remote = bool(readable and runtime.ready("rustdesk"))
+    kind = desktop["desktop"].upper() if desktop else preferred_desktop(report)
+    installed = bool(package(report, desktop_package(kind)).get("installed"))
+    xvalue = f":{desktop['display']}" if desktop else "待启动"
+    state = "ok" if active else "unknown"
+    return [
+        Node("显示输出", state, xvalue, "Xvfb / Xauth", "HDM runtime", "只检查 HDM 独立显示；窗口管理器需响应。"),
+        Node("登录管理器", "unknown", "不适用", "无 systemd", "HDM runtime", "独立会话不使用 GDM3/LightDM；不宣称登录前远控。"),
+        Node("图形协议", state, "X11", "实验模式", "HDM runtime", "仅 X11；不强制 GNOME Wayland-only 使用 Xorg。"),
+        Node("桌面环境", "ok" if installed else "unknown", kind or "待安装", "包检测", "dpkg", "已安装不等于桌面正常运行。"),
+        Node("图形会话", state, "本地就绪" if active else "待检查", xvalue, "HDM runtime", "仅 HDM 专用非 root 会话，不表示外部远控。"),
+        Node("RustDesk", "ok" if remote else "unknown", "用户客户端运行" if remote else "待启动", "实验模式", "HDM runtime", "客户端进程运行不代表可以捕获画面。"),
+        Node("设备 ID", "unknown", "请查询", "菜单 7 → 1", "RustDesk 用户会话", "不读取 root 的其他 ID；需验证注册及外部连接。"),
+    ]
+
+
+def non_systemd():
+    try:
+        if Path("/proc/1/comm").read_text().strip() == "systemd":
+            return False
+        result = subprocess.run(["systemctl", "is-system-running"], capture_output=True,
+                                text=True, timeout=3, check=False)
+        return result.stdout.strip() not in ("running", "degraded", "starting", "initializing", "maintenance", "stopping")
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
+def container_nodes(report):
+    # Read only root-owned process records; never query the wrong RustDesk account.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container"))
+    import runtime
+    readable = os.geteuid() == 0
+    desktop = runtime.read_record("desktop") if readable else None
+    active = bool(desktop and runtime.ready("desktop"))
+    remote = bool(readable and runtime.ready("rustdesk"))
+    kind = desktop["desktop"].upper() if desktop else preferred_desktop(report)
+    installed = bool(package(report, desktop_package(kind)).get("installed"))
+    xvalue = f":{desktop['display']}" if desktop else "待启动"
+    state = "ok" if active else "unknown"
+    return [
+        Node("显示输出", state, xvalue, "Xvfb / Xauth", "HDM runtime", "只检查 HDM 独立显示；窗口管理器需响应。"),
+        Node("登录管理器", "unknown", "不适用", "无 systemd", "HDM runtime", "独立会话不使用 GDM3/LightDM；不宣称登录前远控。"),
+        Node("图形协议", state, "X11", "实验模式", "HDM runtime", "仅 X11；不强制 GNOME Wayland-only 使用 Xorg。"),
+        Node("桌面环境", "ok" if installed else "unknown", kind or "待安装", "包检测", "dpkg", "已安装不等于桌面正常运行。"),
+        Node("图形会话", state, "本地就绪" if active else "待检查", xvalue, "HDM runtime", "仅 HDM 专用非 root 会话，不表示外部远控。"),
+        Node("RustDesk", "ok" if remote else "unknown", "用户客户端运行" if remote else "待启动", "实验模式", "HDM runtime", "客户端进程运行不代表可以捕获画面。"),
+        Node("设备 ID", "unknown", "请查询", "菜单 7 → 1", "RustDesk 用户会话", "不读取 root 的其他 ID；需验证注册及外部连接。"),
+    ]
+
+
+def non_systemd():
+    try:
+        if Path("/proc/1/comm").read_text().strip() == "systemd":
+            return False
+        result = subprocess.run(["systemctl", "is-system-running"], capture_output=True,
+                                text=True, timeout=3, check=False)
+        return result.stdout.strip() not in ("running", "degraded", "starting", "initializing", "maintenance", "stopping")
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
+def container_nodes(report):
+    # Read only root-owned process records; never query the wrong RustDesk account.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container"))
+    import runtime
+    readable = os.geteuid() == 0
+    desktop = runtime.read_record("desktop") if readable else None
+    active = bool(desktop and runtime.ready("desktop"))
+    remote = bool(readable and runtime.ready("rustdesk"))
+    kind = desktop["desktop"].upper() if desktop else preferred_desktop(report)
+    installed = bool(package(report, desktop_package(kind)).get("installed"))
+    xvalue = f":{desktop['display']}" if desktop else "待启动"
+    state = "ok" if active else "unknown"
+    return [
+        Node("显示输出", state, xvalue, "Xvfb / Xauth", "HDM runtime", "只检查 HDM 独立显示；窗口管理器需响应。"),
+        Node("登录管理器", "unknown", "不适用", "无 systemd", "HDM runtime", "独立会话不使用 GDM3/LightDM；不宣称登录前远控。"),
+        Node("图形协议", state, "X11", "实验模式", "HDM runtime", "仅 X11；不强制 GNOME Wayland-only 使用 Xorg。"),
+        Node("桌面环境", "ok" if installed else "unknown", kind or "待安装", "包检测", "dpkg", "已安装不等于桌面正常运行。"),
+        Node("图形会话", state, "本地就绪" if active else "待检查", xvalue, "HDM runtime", "仅 HDM 专用非 root 会话，不表示外部远控。"),
+        Node("RustDesk", "ok" if remote else "unknown", "用户客户端运行" if remote else "待启动", "实验模式", "HDM runtime", "客户端进程运行不代表可以捕获画面。"),
+        Node("设备 ID", "unknown", "请查询", "菜单 7 → 1", "RustDesk 用户会话", "不读取 root 的其他 ID；需验证注册及外部连接。"),
+    ]
+
+
+def non_systemd():
+    try:
+        if Path("/proc/1/comm").read_text().strip() == "systemd":
+            return False
+        result = subprocess.run(["systemctl", "is-system-running"], capture_output=True,
+                                text=True, timeout=3, check=False)
+        return result.stdout.strip() not in ("running", "degraded", "starting", "initializing", "maintenance", "stopping")
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
+def container_nodes(report):
+    # Read only root-owned process records; never query the wrong RustDesk account.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container"))
+    import runtime
+    readable = os.geteuid() == 0
+    desktop = runtime.read_record("desktop") if readable else None
+    active = bool(desktop and runtime.ready("desktop"))
+    remote = bool(readable and runtime.ready("rustdesk"))
+    kind = desktop["desktop"].upper() if desktop else preferred_desktop(report)
+    installed = bool(package(report, desktop_package(kind)).get("installed"))
+    xvalue = f":{desktop['display']}" if desktop else "待启动"
+    state = "ok" if active else "unknown"
+    return [
+        Node("显示输出", state, xvalue, "Xvfb / Xauth", "HDM runtime", "只检查 HDM 独立显示；窗口管理器需响应。"),
+        Node("登录管理器", "unknown", "不适用", "无 systemd", "HDM runtime", "独立会话不使用 GDM3/LightDM；不宣称登录前远控。"),
+        Node("图形协议", state, "X11", "实验模式", "HDM runtime", "仅 X11；不强制 GNOME Wayland-only 使用 Xorg。"),
+        Node("桌面环境", "ok" if installed else "unknown", kind or "待安装", "包检测", "dpkg", "已安装不等于桌面正常运行。"),
+        Node("图形会话", state, "本地就绪" if active else "待检查", xvalue, "HDM runtime", "仅 HDM 专用非 root 会话，不表示外部远控。"),
+        Node("RustDesk", "ok" if remote else "unknown", "用户客户端运行" if remote else "待启动", "实验模式", "HDM runtime", "客户端进程运行不代表可以捕获画面。"),
+        Node("设备 ID", "unknown", "请查询", "菜单 7 → 1", "RustDesk 用户会话", "不读取 root 的其他 ID；需验证注册及外部连接。"),
+    ]
+
+
 def collect_data() -> tuple[list[Node], dict, dict]:
     report = status_json.collect()
+    if non_systemd():
+        return container_nodes(report), report, {"manager": "", "drm": "unknown"}
     chosen = default_display_manager()
     resolution, output = xrandr_current()
     signals = {
