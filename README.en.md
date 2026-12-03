@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.0.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.1.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -91,3 +91,5 @@ docs/        Guides
 HDM versions live under `/opt/hdm/`, HDM configuration under `/etc/hdm/`, snapshots in `/var/lib/hdm/`, and operational logs in `/var/log/hdm/`.
 
 [Installation](docs/installation.md) · [Menu guide](docs/menu-guide.md) · [Issues](https://github.com/nljie1103/headless-desktop-manager/issues) · [MIT License](LICENSE)
+
+Experimental non-systemd X11 sessions: see [container mode](docs/container-mode.md). External RustDesk control and restart persistence are not verified.

@@ -181,6 +181,7 @@ hdm_quick_preflight() {
   ((failed == 0))
 }
 hdm_quick_plan() {
+  if hdm_container_mode; then printf "无 systemd 实验模式：菜单 4 安装桌面，1 → 3 → 2 安装 Xvfb，5 → 2 启动会话，6 安装并启动 RustDesk。暂不执行标准系统快速部署。\n"; return 0; fi
   hdm_quick_init_steps
   hdm_env_report
   hdm_resource_recommendation
@@ -222,6 +223,7 @@ hdm_quick_execute_step() {
   esac
 }
 hdm_quick_install() {
+  if hdm_container_mode; then hdm_quick_plan; return 2; fi
   hdm_quick_init_steps
   hdm_quick_preflight || return 1
   hdm_quick_plan

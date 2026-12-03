@@ -3,6 +3,10 @@
 hdm_display_status() {
   local f status any=0 count=0 entries
   hdm_show '显示设备与图形会话状态'
+  if hdm_container_mode; then hdm_container_run status; return $?; fi
+  if hdm_container_mode; then hdm_container_run status; return $?; fi
+  if hdm_container_mode; then hdm_container_run status; return $?; fi
+  if hdm_container_mode; then hdm_container_run status; return $?; fi
   printf 'DRM/KMS：%s\n' "$(hdm_env_drm_label "$(hdm_env_drm_state)")"
   for f in /sys/class/drm/card*-*/status; do
     [[ -f $f ]] || continue
@@ -194,6 +198,11 @@ hdm_xvfb_verify() {
 }
 hdm_display_install_xvfb() {
   hdm_warn 'Xvfb 是独立显示服务，不会直接替代 GNOME/GDM3 的图形登录。'
+  if hdm_container_mode; then
+    hdm_pkg_install xvfb x11-utils xauth dbus dbus-x11 mesa-utils libgl1-mesa-dri || return 1
+    hdm_info '虚拟显示已安装；从菜单 5 → 2 启动独立桌面，无需 systemd。'
+    return 0
+  fi
   hdm_pkg_install xvfb x11-utils || return 1
   hdm_xvfb_configure
 }

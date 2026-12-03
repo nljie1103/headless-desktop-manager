@@ -135,7 +135,10 @@ hdm_diag_status_json() {
 }
 
 # Independent, read-only recommendation engine using sanitized local signals.
-hdm_diag_doctor() { python3 "$HDM_ROOT/modules/diagnostics/doctor.py"; }
+hdm_diag_doctor() {
+  if hdm_container_mode; then hdm_readiness_report; return $?; fi
+  python3 "$HDM_ROOT/modules/diagnostics/doctor.py"
+}
 hdm_diag_doctor_json() { python3 "$HDM_ROOT/modules/diagnostics/doctor.py" --json; }
 
 # Collect all retained HDM package operation logs plus apt/dpkg and journal

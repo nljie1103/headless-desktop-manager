@@ -11,6 +11,13 @@ hdm_menu_execute() {
     return 2
   fi
   local HDM_MENU_SELECTED=1
+  if declare -F hdm_container_mode >/dev/null && hdm_container_mode; then
+    case "$id" in
+      1.2.*) hdm_container_resolution "$id"; return $?;;
+      1.3.1|1.3.3|1.3.4) hdm_warn '无 systemd 实验模式只管理独立 Xvfb，不改写全局 Xorg 或内核显示配置。'; return 2;;
+      2.11.*) hdm_warn '独立 X11 会话无需切换系统登录管理器。'; return 2;;
+    esac
+  fi
   case "$target" in
     new:*) hdm_v2_dispatch "${target#new:}" ;;
     *) hdm_dispatch "$target" ;;
@@ -62,6 +69,7 @@ hdm_menu_header() {
   hdm_menu_rule "$path"
   printf '  HDM v%s  ·  %s / %s\n' "$HDM_VERSION" "$(hdm_os)" "$(hdm_arch)"
   if [[ $path == root ]]; then
+    if hdm_container_mode; then printf "  运行模式：无 systemd（实验性 X11；菜单 5 管理独立会话）\n"; fi
     dm=$(hdm_v2_default_dm)
     case "$dm" in
       lightdm|gdm3) dm="$dm / $(hdm_service_state "$dm")" ;;
@@ -105,6 +113,7 @@ hdm_menu_children() {
     [[ $parent == "$path" ]] || continue
     printf '  '
     hdm_menu_pad "${code}." 5
+    if [[ $ident == 5.2 ]] && declare -F hdm_container_mode >/dev/null && hdm_container_mode; then label='启动独立 X11 图形会话（无 systemd）'; fi
     printf '%s\n' "$label"
   done < "$HDM_ROOT/ui/menus.tsv"
 }

@@ -105,6 +105,14 @@ hdm_gdm_x11_enabled() {
     END { exit !(last == "false") }
   ' "$file"
 }
+# Detect actual systemd capability, not the mere presence of systemctl.
+hdm_container_mode() {
+  local state
+  [[ $(cat /proc/1/comm 2>/dev/null) != systemd ]] || return 1
+  state=$(timeout 3 systemctl is-system-running 2>/dev/null) || :
+  case "$state" in running|degraded|starting|initializing|maintenance|stopping) return 1;; esac
+  return 0
+}
 hdm_service_state() { local state; state=$(systemctl is-active "$1" 2>/dev/null) || :; printf '%s\n' "${state:-unknown}"; }
 hdm_installed() { if hdm_has dpkg-query; then dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -qx 'install ok installed'; else return 1; fi; }
 hdm_pkg_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null || printf '未安装'; }

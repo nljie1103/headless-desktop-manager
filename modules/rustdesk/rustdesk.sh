@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 hdm_rustdesk_status() {
   hdm_show 'RustDesk 客户端'
+  if hdm_container_mode; then hdm_container_run status; return $?; fi
   printf '安装版本：%s\n' "$(hdm_pkg_version rustdesk)"
   printf '系统服务：%s\n' "$(hdm_service_state rustdesk)"
   printf '设备 ID：'; if hdm_has rustdesk; then timeout 8 rustdesk --get-id 2>/dev/null || printf '无法获取 / 需进一步检查\n'; else printf '未安装\n'; fi
@@ -44,6 +45,10 @@ hdm_rustdesk_install_deb() {
   fi
   hdm_rustdesk_deb_preflight "$deb" || return 1
   hdm_apt_call install -y "$deb" || return 1
+  if hdm_container_mode; then
+    hdm_info 'RustDesk 软件包已安装；无 systemd，请先启动图形会话，再从菜单 6 → 2 启动客户端。'
+    return 0
+  fi
   local service_rc=0
   hdm_run_quiet '启动 RustDesk 服务' systemctl enable --now rustdesk || service_rc=$?
   if [[ $(hdm_service_state rustdesk) != active ]]; then
@@ -61,6 +66,7 @@ hdm_rustdesk_install_online() {
     if apt-cache show rustdesk >/dev/null 2>&1; then
       if [[ ${HDM_QUICK_APPROVED:-0} == 1 ]] || hdm_confirm 'APT 已提供 RustDesk 包。优先直接使用当前系统软件源安装？'; then
         hdm_pkg_install rustdesk || return 1
+        if hdm_container_mode; then hdm_info "软件包已安装，请从菜单 6 → 2 启动容器客户端。"; return 0; fi
         systemctl enable --now rustdesk 2>/dev/null || hdm_warn 'RustDesk 服务未启动，请通过诊断菜单检查。'
         return 0
       fi
@@ -399,6 +405,7 @@ hdm_rustdesk_password() {
 }
 
 hdm_rustdesk_get_id() {
+  if hdm_container_mode; then hdm_container_run rustdesk-id; return $?; fi
   local id
   hdm_has rustdesk || { hdm_warn 'RustDesk 未安装，无法查询设备 ID'; return 1; }
   id=$(timeout 8 rustdesk --get-id 2>/dev/null) || { hdm_warn '查询设备 ID 失败（超时、服务异常或运行账户问题）'; return 1; }
@@ -414,6 +421,7 @@ hdm_rustdesk_set_id() {
   hdm_rustdesk_get_id
 }
 hdm_rustdesk_server_status() {
+  if hdm_container_mode; then hdm_warn "容器客户端服务器配置请在图形窗口核实，不读取 root 配置代替。"; return 2; fi
   local file user_home
   printf 'RustDesk 已安装：%s；systemd 服务：%s\n' "$(hdm_pkg_version rustdesk)" "$(hdm_service_state rustdesk)"
   file=$(hdm_rustdesk_root_config)
