@@ -3,6 +3,7 @@
 import argparse
 import base64
 import fcntl
+import http.client
 import ipaddress
 import json
 import os
@@ -37,6 +38,39 @@ def valid_host(value):
         if not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", value):
             raise ValueError("请输入客户端可访问的域名或 IP（不带协议、端口）")
         return value.lower()
+
+def public_ipv4(value):
+    try:
+        addr = ipaddress.IPv4Address(value.strip())
+        return str(addr) if addr.is_global and not addr.is_multicast and not addr.is_reserved else ""
+    except ValueError:
+        return ""
+
+def detect_host():
+    # Local route lookup sends no packet. Only query a fixed HTTPS IP service
+    # if the preferred source is not globally routable (e.g. cloud NAT).
+    try:
+        result = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"],
+                                capture_output=True, text=True, timeout=2, check=True)
+        match = re.search(r"\bsrc\s+(\S+)", result.stdout)
+        if match:
+            address = public_ipv4(match.group(1))
+            if address:
+                return address
+    except (OSError, subprocess.SubprocessError):
+        pass
+    conn = http.client.HTTPSConnection("api.ipify.org", timeout=4)
+    try:
+        conn.request("GET", "/", headers={"Accept": "text/plain"})
+        response = conn.getresponse()
+        if response.status == 200:
+            return public_ipv4(response.read(64).decode("ascii"))
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    return ""
+
 
 def valid_port(value):
     p = int(value)
@@ -270,9 +304,19 @@ def status(c):
         print(f"{role}: {state}")
     print("本地容器状态不等于公网可达或客户端连接已验证。")
 
+def client_config(c):
+    print("\n========== RustDesk 客户端连接配置 ==========")
+    print(f"ID 服务器：{c['host']}:{c['port']}")
+    print(f"中继服务器：{c['host']}:{c['port']+1}")
+    print(f"Key：{key()}")
+    print("API 服务器：留空")
+    print("============================================")
+    print("以上 Key 是公钥，不是私钥或远控密码。")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["deploy", "status", "start", "stop", "restart", "update", "uninstall", "client", "logs", "backup"])
+    parser.add_argument("action", choices=["deploy", "status", "start", "stop", "restart", "update", "uninstall", "client", "logs", "backup", "detect-host", "validate-host", "preflight"])
     parser.add_argument("--host")
     parser.add_argument("--port", type=valid_port, default=21116)
     parser.add_argument("--bind", choices=["0.0.0.0", "127.0.0.1"], default="0.0.0.0")
@@ -280,6 +324,26 @@ def main():
     os.umask(0o077)
     if os.geteuid() != 0:
         raise RuntimeError("需要 root 权限")
+    # Read-only input checks happen before Docker or package installation.
+    if a.action == "detect-host":
+        address = detect_host()
+        if address:
+            print(address)
+            return 0
+        return 2
+    if a.action == "validate-host":
+        print(valid_host(a.host or ""))
+        return 0
+    if a.action == "preflight":
+        if BASE.exists() and config():
+            raise RuntimeError("已有保存配置；请使用启动或更新，避免覆盖现有服务器")
+        candidate = dict(host=valid_host(a.host or ""), port=a.port, bind=a.bind)
+        try:
+            check_ports(candidate)
+        except RuntimeError as exc:
+            print(f"RustDesk Server：{exc}", file=sys.stderr)
+            return 3
+        return 0
     if not BASE.exists() and a.action in ("status", "client"):
         print("尚未部署 HDM RustDesk Server OSS")
         return 0 if a.action == "status" else 2
@@ -294,7 +358,7 @@ def main():
         c = config()
         if not c:
             raise RuntimeError("尚未部署")
-        print(f"ID 服务器：{c['host']}:{c['port']}\n中继服务器：{c['host']}:{c['port']+1}\nKey：{key()}\nAPI 服务器：留空")
+        client_config(c)
         return 0
     with (BASE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -309,6 +373,7 @@ def main():
             new["image"] = pull()
             replace(new, None)
             status(new)
+            client_config(new)
             print("本地启动验证通过；请手动确认防火墙/云安全组及外部客户端连通性。")
         elif not c:
             raise RuntimeError("尚未部署，请先一键部署")
