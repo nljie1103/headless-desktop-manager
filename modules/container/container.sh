@@ -46,39 +46,3 @@ hdm_container_resolution() {
   hdm_setting HDM_XVFB_RESOLUTION "$value" || return 1
   hdm_info "Xvfb 分辨率已保存：$value；下次启动独立会话时生效。"
 }
-
-hdm_container_resolution() {
-  local value
-  case "$1" in
-    1.2.1) value=1280x720;; 1.2.2) value=1600x900;;
-    1.2.3) value=1920x1080;; 1.2.4) value=2560x1440;;
-    1.2.5) hdm_prompt '分辨率（1280x720/1600x900/1920x1080/2560x1440）：' value || return 2;;
-    1.2.6) value=1920x1080;; *) return 2;;
-  esac
-  hdm_setting HDM_XVFB_RESOLUTION "$value" || return 1
-  hdm_info "Xvfb 分辨率已保存：$value；下次启动独立会话时生效。"
-}
-
-hdm_container_resolution() {
-  local value
-  case "$1" in
-    1.2.1) value=1280x720;; 1.2.2) value=1600x900;;
-    1.2.3) value=1920x1080;; 1.2.4) value=2560x1440;;
-    1.2.5) hdm_prompt '分辨率（1280x720/1600x900/1920x1080/2560x1440）：' value || return 2;;
-    1.2.6) value=1920x1080;; *) return 2;;
-  esac
-  hdm_setting HDM_XVFB_RESOLUTION "$value" || return 1
-  hdm_info "Xvfb 分辨率已保存：$value；下次启动独立会话时生效。"
-}
-
-hdm_container_resolution() {
-  local value
-  case "$1" in
-    1.2.1) value=1280x720;; 1.2.2) value=1600x900;;
-    1.2.3) value=1920x1080;; 1.2.4) value=2560x1440;;
-    1.2.5) hdm_prompt '分辨率（1280x720/1600x900/1920x1080/2560x1440）：' value || return 2;;
-    1.2.6) value=1920x1080;; *) return 2;;
-  esac
-  hdm_setting HDM_XVFB_RESOLUTION "$value" || return 1
-  hdm_info "Xvfb 分辨率已保存：$value；下次启动独立会话时生效。"
-}

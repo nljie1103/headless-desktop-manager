@@ -26,7 +26,7 @@ for row in rows:
 
 roots = [r[2] for r in rows if r[0] == "root"]
 expected = ["显示输出", "登录管理器", "图形协议", "桌面环境",
-            "图形会话", "RustDesk", "设备 ID", "HDM 管理"]
+            "图形会话", "RustDesk 客户端", "RustDesk 服务端", "HDM 管理"]
 assert roots == expected, roots
 
 mapped = {}
@@ -41,7 +41,7 @@ for raw in (root / "ui/menu-targets.tsv").read_text(encoding="utf-8").splitlines
 leaves = ids - parents
 assert set(mapped) == leaves, {"missing": sorted(leaves - mapped.keys()),
                                "orphan": sorted(mapped.keys() - leaves)}
-assert 40 <= len(rows) <= 90 and 30 <= len(mapped) <= 80
+assert 40 <= len(rows) <= 105 and 30 <= len(mapped) <= 95
 assert all(r[3].count(".") <= 2 for r in rows), "More than 3 menu levels"
 result = subprocess.run([sys.executable, str(root / "scripts/build-menus-v2.py"), "--check"],
                         capture_output=True, text=True, check=False)

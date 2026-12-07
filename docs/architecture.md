@@ -6,7 +6,7 @@
 |---|---|
 | `core/` | 平台、安全检测、系统软件包、可信下载、备份与回滚 |
 | `modules/` | 显示、桌面、会话、RustDesk、部署、诊断及更新功能 |
-| `ui/` | 七节点菜单、动作路由、旧动作兼容层 |
+| `ui/` | 菜单、动作路由、旧动作兼容层 |
 | `scripts/` | 菜单生成/校验、RustDesk TOML 更新、诊断导出 |
 | `config/` | 实际使用的默认值、兼容性和下载地址 |
 | `templates/systemd/` | 显示配置定时恢复服务与计时器（必须保留） |
@@ -16,7 +16,7 @@
 
 **`scripts/build-menus-v2.py` 是唯一菜单结构源**。运行该脚本生成 `ui/menus.tsv` 和 `ui/menu-targets.tsv`；这两份是运行期索引，不是额外的菜单源。`ui/menu.sh` 是终端导航，`ui/actions_v2.sh` 是当前动作。
 
-`ui/legacy-menus.tsv` 和 `ui/actions.sh` 是受测试保护的旧动作兼容层：当前菜单仍调用其中的少数动作，**不能因为文件名带 legacy 就删除**。菜单 1–7 与首页七节点状态线轴逐一对应，8 为 HDM 管理。
+`ui/legacy-menus.tsv` 和 `ui/actions.sh` 是受测试保护的旧动作兼容层：当前菜单仍调用其中的少数动作，**不能因为文件名带 legacy 就删除**。菜单 1–5 对应桌面链路前五节点，菜单 6 对应 RustDesk 客户端与设备 ID 两节点；菜单 7 独立管理服务端，8 为 HDM 管理。
 
 ## 配置与下载
 

@@ -45,9 +45,9 @@ WaylandEnable=false
 
 RustDesk GUI 中 Security/Network 的 Unlock 按钮涉及管理员权限与 Polkit 授权；在没有图形会话/Polkit 代理或不同用户配置作用域下可能无法启用。
 
-运行 `sudo hdm --rustdesk-permissions` 或菜单 `7 → 12`，可只读查看：RustDesk 版本与服务、systemd 服务账户、pkexec/Polkit、root CLI TOML 和调用用户 TOML、设备 ID。HDM 不输出服务器公钥内容或密码。
+运行 `sudo hdm --rustdesk-permissions` 或菜单 `6 → 11 → 13`，可只读查看：RustDesk 版本与服务、systemd 服务账户、pkexec/Polkit、root CLI TOML 和调用用户 TOML、设备 ID。HDM 不输出服务器公钥内容或密码。
 
-对已确认的自建服务器设置，使用 `7 → 1` 草稿→预览→保存→TOML 读回校验。**该校验只保证所检查的配置文件与输入一致，不保证服务采用了该文件、注册成功或外部桌面画面已可用。**
+对已确认的自建服务器设置，使用 `6 → 14` 填写地址与公钥、保存、TOML 读回校验。**该校验只保证所检查的配置文件与输入一致，不保证服务采用了该文件、注册成功或外部桌面画面已可用。**
 
 不要为了让灰色按钮可点击而运行长期 root 图形会话、给配置 chmod 777、关闭认证或把密码写进启动脚本。具体的图形授权问题需要管理员的正常 Polkit 授权与远端连接实测。
 

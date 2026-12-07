@@ -4,9 +4,6 @@ hdm_display_status() {
   local f status any=0 count=0 entries
   hdm_show '显示设备与图形会话状态'
   if hdm_container_mode; then hdm_container_run status; return $?; fi
-  if hdm_container_mode; then hdm_container_run status; return $?; fi
-  if hdm_container_mode; then hdm_container_run status; return $?; fi
-  if hdm_container_mode; then hdm_container_run status; return $?; fi
   printf 'DRM/KMS：%s\n' "$(hdm_env_drm_label "$(hdm_env_drm_state)")"
   for f in /sys/class/drm/card*-*/status; do
     [[ -f $f ]] || continue

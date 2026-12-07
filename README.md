@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.2.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.3.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -49,7 +49,7 @@ sudo hdm
 
 ## 🔐 RustDesk 访问权限
 
-在 `sudo hdm` 中选择 **`6 → 11 访问权限管理`**，可以设置完全访问、仅查看、自定义权限，并分别开关键盘鼠标、剪贴板、文件传输、音频、TCP 隧道、远程重启及会话录制。**`6 → 12`** 诊断客户端设置全灰、Polkit 授权及配置问题。
+在 `sudo hdm` 中选择 **`6 → 11 访问权限管理`**，可以设置完全访问、仅查看、自定义权限，并分别开关键盘鼠标、剪贴板、文件传输、音频、TCP 隧道、远程重启及会话录制。**`6 → 11 → 13`** 诊断客户端设置全灰、Polkit 授权及配置问题。
 
 权限保存采用 root 和当前登录用户配置双端读回、备份与失败回滚。RustDesk 运行期间更改权限可能短暂中断当前远程连接，因此只在必要时确认一次。**GUI 全灰不一定是权限值问题**：管理员 Unlock、XFCE 的 Polkit 图形授权代理，以及服务端更高优先级的策略，都可能影响 GUI 能否编辑。[RustDesk 官方权限说明](https://rustdesk.com/docs/zh-cn/self-host/client-configuration/advanced-settings/)。
 
@@ -67,11 +67,11 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 
 ## 🌐 RustDesk Server OSS
 
-在菜单 **6 → 14** 一键部署官方开源 ID / 中继服务器（Docker）。无需桌面或客户端；支持启停、更新、备份、连接配置及保留数据卸载。详见 [服务端部署](docs/rustdesk-server.md)。
+在菜单 **7 → 1** 一键部署官方开源 ID / 中继服务器（Docker）。无需桌面或客户端；支持启停、更新、备份、连接配置及保留数据卸载。详见 [服务端部署](docs/rustdesk-server.md)。
 
 ## 🧪 无 systemd 容器（实验）
 
-使用现有菜单：4 安装桌面 → 1 → 3 → 2 安装 Xvfb 及依赖 → 5 → 2 启动独立 X11 会话 → 6 安装并启动 RustDesk（6 → 13 可选本地 deb）。不替换 PID 1、不修改平台 Supervisor；图形会话使用专用非 root 用户。仅确认本地进程与窗口管理器，不保证 RustDesk 外部连接、认证、重启恢复。详情见 [容器实验模式](docs/container-mode.md)。
+使用现有菜单：4 安装桌面 → 1 → 3 → 2 安装 Xvfb 及依赖 → 5 → 2 启动独立 X11 会话 → 6 安装并启动 RustDesk（6 → 12 可选本地 deb）。不替换 PID 1、不修改平台 Supervisor；图形会话使用专用非 root 用户。仅确认本地进程与窗口管理器，不保证 RustDesk 外部连接、认证、重启恢复。详情见 [容器实验模式](docs/container-mode.md)。
 
 ## ⌨️ 常用命令
 
@@ -89,7 +89,7 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 ```text
 ├── hdm.sh             # 主程序
 ├── install.sh         # 安装入口
-├── ui/                # 七节点菜单及动作路由
+├── ui/                # 菜单及动作路由
 ├── modules/           # 桌面、显示、RustDesk、会话、诊断
 ├── scripts/           # 状态检查、配置校验、菜单生成
 ├── config/            # 版本及兼容数据
