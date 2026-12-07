@@ -63,6 +63,6 @@ except RuntimeError:
     pass
 else:
     raise AssertionError("foreign container accepted")
-assert "6.14.1|new:server-deploy" in (root/"ui/menu-targets.tsv").read_text()
-assert "6.14.10|new:server-uninstall" in (root/"ui/menu-targets.tsv").read_text()
+assert "7.1|new:server-deploy" in (root/"ui/menu-targets.tsv").read_text()
+assert "7.10|new:server-uninstall" in (root/"ui/menu-targets.tsv").read_text()
 print("PASS RustDesk OSS server port bounds, endpoint validation, conflict detection, container ownership, secure defaults and menu routes")

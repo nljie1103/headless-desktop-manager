@@ -97,7 +97,7 @@ hdm_menu_main() {
   local cols i
   cols=$(hdm_menu_terminal_cols)
   if ((cols>=78)); then
-    # Reading row-wise follows the seven-stage chain, then HDM manager.
+    # Reading row-wise: desktop stages, client, independent server and HDM.
     for ((i=1;i<=7;i+=2)); do
       printf '  '
       hdm_menu_pad "$i. $(hdm_menu_label "$i")" 39

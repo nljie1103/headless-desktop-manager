@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.2.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.3.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -44,11 +44,11 @@ The installer deploys **HDM itself**, not an entire desktop without asking. `mai
 | **7 · Device ID** | View RustDesk ID and configure ID/relay servers |
 | **8 · HDM** | Guided setup, readiness, update, diagnostics, logs and removal |
 
-The home screen shows the seven-node dependency axis in the same order as menus 1–7. Green means the corresponding **local** prerequisite is ready, not that RustDesk remote capture or reboot recovery has been externally verified.
+The home screen shows the seven-node dependency axis with menus 1–5 covering desktop stages and menu 6 covering the client and device ID. Green means the corresponding **local** prerequisite is ready, not that RustDesk remote capture or reboot recovery has been externally verified.
 
 ## 🔐 RustDesk permissions
 
-Open **`6 → 11 Permission management`** for Full Access, View Only, custom presets, or individual input, clipboard, file transfer, audio, TCP tunnel, remote restart and recording permissions. **`6 → 12`** diagnoses greyed-out GUI settings, Polkit and user/service configuration.
+Open **`6 → 11 Permission management`** for Full Access, View Only, custom presets, or individual input, clipboard, file transfer, audio, TCP tunnel, remote restart and recording permissions. **`6 → 11 → 13`** diagnoses greyed-out GUI settings, Polkit and user/service configuration.
 
 Configuration writes are snapshotted, verified for both root and the logged-in user, and rolled back on errors. Changing permissions on an active service may disconnect RustDesk briefly and requires one safety confirmation. A greyed-out RustDesk GUI can instead be caused by a missing XFCE Polkit authentication agent, missing Unlock authorization, or higher-priority server policies. See [RustDesk security settings](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/).
 
@@ -96,4 +96,4 @@ Experimental non-systemd X11 sessions: see [container mode](docs/container-mode.
 
 ## RustDesk Server OSS
 
-Menu 6 → 14 deploys and manages the official Docker-based OSS ID/relay server independently of the desktop and client. See [server setup](docs/rustdesk-server.md).
+Menu 7 → 1 deploys and manages the official Docker-based OSS ID/relay server independently of the desktop and client. See [server setup](docs/rustdesk-server.md).

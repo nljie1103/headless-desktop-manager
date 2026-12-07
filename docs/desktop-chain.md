@@ -1,4 +1,4 @@
-# HDM 桌面链路数轴 · v5.2.0
+# HDM 桌面链路数轴 · v5.3.0
 
 HDM 主菜单顶部实时显示七个状态节点；详细软件包安装清单移至 `hdm --readiness`，首页不重复显示：
 
@@ -18,7 +18,7 @@ HDM 主菜单顶部实时显示七个状态节点；详细软件包安装清单�
 | **4. 桌面环境** | XFCE、GNOME、MATE、KDE | 实际活动桌面与已安装的软件包对应；仅安装则标为软件已安装并注明待登录，不代表图形会话已运行 | `/usr/share/xsessions`、`/usr/share/wayland-sessions`；菜单 4 |
 | **5. 图形用户会话** | logind 用户会话、X11 DISPLAY、Wayland compositor | 登录前可根据 LightDM/Xorg/Greeter 与显示输出判定入口就绪；登录后显示真实 logind 会话，实际分辨率仅由已授权的 `xrandr` 输出确认 | `loginctl`、`xrandr --current`；菜单 5 |
 | **6. RustDesk** | RustDesk Linux 系统客户端/服务 | 包已安装且服务运行；GNOME Wayland 还核查 Portal/PipeWire 所需软件包 | `/usr/bin/rustdesk`、`systemctl status rustdesk`；菜单 6 |
-| **7. 设备 ID** | `rustdesk --get-id` | 能安全获得格式正确的设备 ID；不等于 ID 服务器注册和远端连接成功 | `rustdesk --get-id`；菜单 7 → 1 |
+| **7. 设备 ID** | `rustdesk --get-id` | 能安全获得格式正确的设备 ID；不等于 ID 服务器注册和远端连接成功 | `rustdesk --get-id`；菜单 6 → 13 |
 
 **绿色**：该节点当前的本地检查已满足。登录前图形会话绿色表示登录入口就绪，不是已有登录用户；**红色**：明确缺失或异常；**黄色**：缺少必要证据、需要配置或人工验证。颜色不能代替 RustDesk 的实际远端连接测试。在没有颜色的终端，使用实心圆、空心圆与菱形区分相同状态。
 
@@ -57,9 +57,9 @@ hdm --chain-json
 
 [返回 README](../README.md) · [菜单操作指南](menu-guide.md) · [Ubuntu 26 ARM64 指南](ubuntu26-arm64.md)
 
-## v4.3.0 阶段与菜单对应关系
+## 当前阶段与菜单对应关系
 
-状态图的第 1–7 个节点分别对应主菜单 1–7：显示输出、登录管理器、图形协议、桌面环境、图形用户会话、RustDesk、设备 ID。新增第 **8 菜单「HDM 脚本管理」**，负责更新及安全卸载 HDM、更新日志、安装日志、完整诊断导出、智能部署和备份。此第 8 项不属于图形/远控链路，属于管理工具本身。
+状态图保留七节点；前五个分别对应菜单 1–5，RustDesk 与设备 ID 两节点共同对应菜单 6（客户端）。菜单 7 为独立 RustDesk 服务端，菜单 8 为 HDM 管理；两者不属于本地桌面依赖链。
 
 ## v4.5.1：双登录管理器与多个图形会话
 

@@ -343,7 +343,7 @@ hdm_rustdesk_import_config() {
     if [[ $state == active ]]; then systemctl stop rustdesk >/dev/null 2>&1 || :; fi
     hdm_snapshot_restore "$snapshot" || hdm_warn '自动恢复失败，请通过HDM 已保存的配置快照 查看并手动恢复配置快照。'
     if [[ $state == active ]]; then systemctl start rustdesk >/dev/null 2>&1 || hdm_warn 'RustDesk 恢复后服务未能启动，需人工检查。'; fi
-    hdm_error '配置保存验证失败。未宣称成功；查看菜单 7 → 3 查看 ID/中继配置状态 和 RustDesk 服务日志。'
+    hdm_error '配置保存验证失败。未宣称成功；查看菜单 6 → 15 查看 ID/中继配置状态 和 RustDesk 服务日志。'
     return 1
   fi
   hdm_info 'root 配置已保存并读回一致。'
@@ -426,7 +426,7 @@ hdm_rustdesk_server_status() {
   printf 'RustDesk 已安装：%s；systemd 服务：%s\n' "$(hdm_pkg_version rustdesk)" "$(hdm_service_state rustdesk)"
   file=$(hdm_rustdesk_root_config)
   printf '\n[Root CLI 已保存配置（读取磁盘，不代表服务生效）]\n'
-  hdm_rustdesk_root_inspect || printf '无法确认 root CLI 配置，菜单 7 → 2 配置 ID/中继服务器 保存后可复查。\n'
+  hdm_rustdesk_root_inspect || printf '无法确认 root CLI 配置，菜单 6 → 14 配置 ID/中继服务器 保存后可复查。\n'
   if [[ -n ${SUDO_USER:-} && ${SUDO_USER:-root} != root ]] && hdm_has getent; then
     user_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
     if [[ -n $user_home && -r $user_home/.config/rustdesk/RustDesk2.toml ]]; then
@@ -480,7 +480,7 @@ hdm_rustdesk_current_endpoint() {
 hdm_rustdesk_check_connection() {
   local role=$1 mode=${2:-active} endpoint host port pair
   case "$role" in id|relay) ;; *) return 1;; esac
-  if [[ $mode == draft ]]; then endpoint=$(hdm_rustdesk_draft_get "$role"); else endpoint=$(hdm_rustdesk_current_endpoint "$role") || { hdm_error '未读到已保存的服务器地址，无法测试；请先检查 7.3。'; return 1; }; fi
+  if [[ $mode == draft ]]; then endpoint=$(hdm_rustdesk_draft_get "$role"); else endpoint=$(hdm_rustdesk_current_endpoint "$role") || { hdm_error '未读到已保存的服务器地址，无法测试；请先检查 6.15。'; return 1; }; fi
   [[ -n $endpoint ]] || { hdm_error '当前地址为空，无法检查'; return 1; }
   pair=$(hdm_rustdesk_endpoint_parts "$endpoint" "$([[ $role == id ]] && echo 21116 || echo 21117)") || return 1
   read -r host port <<< "$pair"
@@ -548,7 +548,7 @@ hdm_rustdesk_permission_report() {
     printf 'Ubuntu 26.04 XFCE 可选择安装 xfce-polkit，重新进入 XFCE 后再试。\n'
   fi
   printf 'RustDesk 高优先级覆盖/策略也可能使 GUI 设置灰色；本地保存不代表 GUI 一定解锁。\n'
-  printf 'HDM 可用菜单 7 → 2 配置自建服务器 保存自建服务器，再做磁盘读回校验；不能据此证明服务已加载。\n'
+  printf 'HDM 可用菜单 6 → 14 配置自建服务器 保存自建服务器，再做磁盘读回校验；不能据此证明服务已加载。\n'
   printf '不建议 sudo rustdesk 图形界面、chmod 777、关闭认证或手动复制密码到配置文件。\n'
   if hdm_gnome_wayland_only; then
     printf '[Wayland] 未登录、锁屏、熄屏和没有任何显示输出互不等同；标准版预登录捕获可能不可用。\n'
@@ -676,17 +676,44 @@ hdm_rustdesk_permissions_toggle_menu() {
     8) flag=allow-remote-config-modification;;
     *) hdm_error '无效选项'; return 2;;
   esac
-  printf '  1 允许\n  2 禁止\n  0 返回\n'
+  hdm_rustdesk_permission_toggle "$flag"
+}
+hdm_rustdesk_permission_toggle() {
+  local flag=$1 value
+  printf '  1 允许\n  2 禁止\n  0/q 返回\n'
   hdm_prompt '请选择：' value || return 1
   case "$value" in
-    0) return 0;;
+    0|q) return 0;;
     1) value=Y;;
     2) value=N;;
     *) hdm_error '无效选项'; return 2;;
   esac
   hdm_rustdesk_permissions_apply toggle N "$flag" "$value"
 }
+hdm_rustdesk_permission_action() {
+  local action=$1
+  if hdm_container_mode; then
+    hdm_warn '容器客户端权限请在其图形窗口设置；系统服务权限事务不适用于此模式。'
+    return 2
+  fi
+  case "$action" in
+    custom|full|view) hdm_rustdesk_permissions_apply "$action" N;;
+    show) hdm_rustdesk_permissions_show;;
+    polkit) hdm_rustdesk_install_xfce_polkit;;
+    keyboard) hdm_rustdesk_permission_toggle enable-keyboard;;
+    clipboard) hdm_rustdesk_permission_toggle enable-clipboard;;
+    file) hdm_rustdesk_permission_toggle enable-file-transfer;;
+    audio) hdm_rustdesk_permission_toggle enable-audio;;
+    tunnel) hdm_rustdesk_permission_toggle enable-tunnel;;
+    restart) hdm_rustdesk_permission_toggle enable-remote-restart;;
+    record) hdm_rustdesk_permission_toggle enable-record-session;;
+    remote-config) hdm_rustdesk_permission_toggle allow-remote-config-modification;;
+    *) return 2;;
+  esac
+}
+
 hdm_rustdesk_permissions_menu() {
+  if hdm_container_mode; then hdm_warn "容器客户端权限请在图形窗口设置。"; return 2; fi
   local choice
   printf '\nRustDesk 访问权限\n'
   printf '  1 自定义（常用权限开启，远程修改配置关闭）\n'

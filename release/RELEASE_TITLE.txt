@@ -1,1 +1,1 @@
-v5.2.0 · RustDesk Server OSS 一键部署
+v5.3.0 · 客户端与服务端菜单重构

@@ -24,10 +24,10 @@ python3 - "$ROOT" <<'PYTEST'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1])
 rows=[line.split('|') for line in (root/'ui/menus.tsv').read_text().splitlines() if line and not line.startswith('#')]
-assert len(rows)<=90 and len({r[3] for r in rows}) == len(rows)
+assert len(rows)<=105 and len({r[3] for r in rows}) == len(rows)
 assert [r[2] for r in rows if r[0]=='root'] == [
     '显示输出','登录管理器','图形协议','桌面环境',
-    '图形会话','RustDesk','设备 ID','HDM 管理']
+    '图形会话','RustDesk 客户端','RustDesk 服务端','HDM 管理']
 assert max(r[3].count('.') for r in rows)<=2
 assert not any('高级协议诊断' in r[2] or '高级工具' in r[2] for r in rows)
 assert 'hdm_open_after_install' in (root/'install.sh').read_text()
@@ -48,13 +48,15 @@ session_menu=$(printf '5\nq\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
 rustdesk_menu=$(printf '6\n0\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
 [[ $rustdesk_menu == *'安装 RustDesk'* && $rustdesk_menu == *'启动 RustDesk'* ]]
 [[ $rustdesk_menu == *'设置 RustDesk 密码'* && $rustdesk_menu == *'禁用开机自启'* ]]
-[[ $rustdesk_menu == *'访问权限管理'* && $rustdesk_menu == *'权限灰色 / 授权诊断'* ]]
+[[ $rustdesk_menu == *'访问权限管理'* && $rustdesk_menu == *'查看设备 ID'* && $rustdesk_menu == *'自建 ID / 中继服务器'* ]]
+permission_menu=$(printf '6\n11\n0\n0\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
+[[ $permission_menu == *'权限灰色 / 授权诊断'* && $permission_menu == *'键盘和鼠标'* && $permission_menu == *'会话录制'* ]]
 script_menu=$(printf '8\n0\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
 [[ $script_menu == *'更新 HDM（最新正式版）'* ]]
 protocol_menu=$(printf '3\nq\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
 [[ $protocol_menu == *'X11 / Wayland / Xorg 状态'* ]]
 [[ $protocol_menu == *'选择 XFCE / MATE 的 X11 会话'* ]]
 [[ $protocol_menu == *'选择 GNOME Wayland'* ]]
-id_menu=$(printf '7\nq\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
-[[ $id_menu == *'查看设备 ID'* && $id_menu == *'自建 ID / 中继服务器'* ]]
+server_menu=$(printf '7\nq\n0\n' | COLUMNS=92 bash "$ROOT/hdm.sh")
+[[ $server_menu == *'一键部署 OSS 服务端'* && $server_menu == *'卸载服务端（保留数据）'* ]]
 echo 'PASS compact task-first menu and direct service controls'

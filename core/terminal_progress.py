@@ -25,45 +25,6 @@ def render_progress(data, width):
         return b"[" + b"#" * filled + b"-" * (10-filled) + b"] " + match.group(0)
     return DOWNLOAD.sub(bar, data)
 
-DOWNLOAD = re.compile(rb"(?<=\r)([ ]{0,4})(\d{1,3})%(?= \[)")
-def render_progress(data, width):
-    """Use only APT's own percentage; never estimate from package numbers."""
-    if width < 60:
-        return data
-    def bar(match):
-        value = int(match.group(2))
-        if value > 100:
-            return match.group(0)
-        filled = value * 10 // 100
-        return b"[" + b"#" * filled + b"-" * (10-filled) + b"] " + match.group(0)
-    return DOWNLOAD.sub(bar, data)
-
-DOWNLOAD = re.compile(rb"(?<=\r)([ ]{0,4})(\d{1,3})%(?= \[)")
-def render_progress(data, width):
-    """Use only APT's own percentage; never estimate from package numbers."""
-    if width < 60:
-        return data
-    def bar(match):
-        value = int(match.group(2))
-        if value > 100:
-            return match.group(0)
-        filled = value * 10 // 100
-        return b"[" + b"#" * filled + b"-" * (10-filled) + b"] " + match.group(0)
-    return DOWNLOAD.sub(bar, data)
-
-DOWNLOAD = re.compile(rb"(?<=\r)([ ]{0,4})(\d{1,3})%(?= \[)")
-def render_progress(data, width):
-    """Use only APT's own percentage; never estimate from package numbers."""
-    if width < 60:
-        return data
-    def bar(match):
-        value = int(match.group(2))
-        if value > 100:
-            return match.group(0)
-        filled = value * 10 // 100
-        return b"[" + b"#" * filled + b"-" * (10-filled) + b"] " + match.group(0)
-    return DOWNLOAD.sub(bar, data)
-
 
 def main():
     log, *command = sys.argv[1:]
@@ -80,29 +41,8 @@ def main():
         rows, width, xp, yp = struct.unpack("HHHH", size)
         if width >= 60:
             size = struct.pack("HHHH", rows, width - 13, xp, yp)
-        rows, width, xp, yp = struct.unpack("HHHH", size)
-        if width >= 60:
-            size = struct.pack("HHHH", rows, width - 13, xp, yp)
-        rows, width, xp, yp = struct.unpack("HHHH", size)
-        if width >= 60:
-            size = struct.pack("HHHH", rows, width - 13, xp, yp)
-        rows, width, xp, yp = struct.unpack("HHHH", size)
-        if width >= 60:
-            size = struct.pack("HHHH", rows, width - 13, xp, yp)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
         with open(log, "ab", buffering=0) as out:
-            # Enable the native dpkg install bar. No change to package policy.
-            if "apt-get" in command:
-                pos = command.index("apt-get") + 1
-                command[pos:pos] = ["-o", "Dpkg::Progress-Fancy=1"]
-            # Enable the native dpkg install bar. No change to package policy.
-            if "apt-get" in command:
-                pos = command.index("apt-get") + 1
-                command[pos:pos] = ["-o", "Dpkg::Progress-Fancy=1"]
-            # Enable the native dpkg install bar. No change to package policy.
-            if "apt-get" in command:
-                pos = command.index("apt-get") + 1
-                command[pos:pos] = ["-o", "Dpkg::Progress-Fancy=1"]
             # Enable the native dpkg install bar. No change to package policy.
             if "apt-get" in command:
                 pos = command.index("apt-get") + 1

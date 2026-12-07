@@ -294,7 +294,7 @@ def main():
         c = config()
         if not c:
             raise RuntimeError("尚未部署")
-        print(f"ID 服务器：{c['host']}:{c['port']}\\n中继服务器：{c['host']}:{c['port']+1}\\nKey：{key()}\\nAPI 服务器：留空")
+        print(f"ID 服务器：{c['host']}:{c['port']}\n中继服务器：{c['host']}:{c['port']+1}\nKey：{key()}\nAPI 服务器：留空")
         return 0
     with (BASE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
