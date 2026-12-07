@@ -50,7 +50,7 @@ hdm_server_prepare_docker() {
 }
 hdm_server_deploy() {
   hdm_root && hdm_guard_platform || return 1
-  local host port default_host='' normalized rc
+  local host port relay default_host='' normalized rc
   printf '%s\n' 'RustDesk Server OSS：官方 hbbs / hbbr Docker 镜像；不需要桌面或客户端。' \
     '选择本菜单即授权部署；Ubuntu/Debian 标准系统缺少 Docker 时自动安装并启动。' \
     '将监听 IPv4 公网/局域网地址；只映射基础端口，不修改防火墙或云安全组。' \
@@ -69,7 +69,7 @@ hdm_server_deploy() {
     hdm_warn '请重新输入合法的 IPv4 或域名（不带协议、端口），或输入 q 取消。'
   done
   while :; do
-    hdm_prompt 'ID 端口 [21116]：' port || return 2
+    hdm_prompt 'ID 服务器端口 [21116]：' port || return 2
     [[ $port != q && $port != Q ]] || return 2
     port=${port:-21116}
     if [[ ! $port =~ ^[0-9]{4,5}$ ]] || ((10#$port < 1025 || 10#$port > 65532)); then
@@ -77,17 +77,32 @@ hdm_server_deploy() {
       continue
     fi
     port=$((10#$port))
+    while :; do
+      hdm_prompt '中继服务器端口 [21117]：' relay || return 2
+      [[ $relay != q && $relay != Q ]] || return 2
+      relay=${relay:-21117}
+      if [[ ! $relay =~ ^[0-9]{4,5}$ ]] || ((10#$relay < 1025 || 10#$relay > 65533)); then
+        hdm_warn '中继端口必须为 1025–65533，请重新输入。'
+        continue
+      fi
+      relay=$((10#$relay))
+      if ((relay == port || relay == port-1)); then
+        hdm_warn '中继 TCP 端口不得与 ID 或 NAT 检测端口重复。'
+        continue
+      fi
+      break
+    done
     rc=0
-    hdm_server_input_check preflight --host="$host" --port="$port" || rc=$?
+    hdm_server_input_check preflight --host="$host" --port="$port" --relay-port="$relay" || rc=$?
     case "$rc" in
       0) break;;
-      3) hdm_warn '端口冲突，请重新选择 ID 端口或输入 q 取消。';;
+      3) hdm_warn '端口冲突，请重新选择 ID 和中继端口或输入 q 取消。';;
       *) return "$rc";;
     esac
   done
-  printf '将部署服务端：%s:%s；TCP %s、%s、%s / UDP %s。\n' "$host" "$port" "$((port-1))" "$port" "$((port+1))" "$port"
+  printf '将部署服务端：%s:%s；TCP %s、%s、%s / UDP %s。\n' "$host" "$port" "$((port-1))" "$port" "$relay" "$port"
   hdm_server_prepare_docker || return $?
-  hdm_server_run deploy --host "$host" --port "$port"
+  hdm_server_run deploy --host "$host" --port "$port" --relay-port "$relay"
 }
 hdm_server_action() {
   case "$1" in

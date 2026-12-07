@@ -78,6 +78,24 @@ def valid_port(value):
         raise ValueError("ID 端口必须在 1025–65532")
     return p
 
+def valid_relay_port(value):
+    p = int(value)
+    # hbbr also binds an internal WebSocket listener at p+2, never published.
+    if not 1025 <= p <= 65533:
+        raise ValueError("中继端口必须在 1025–65533")
+    return p
+
+def relay_port(c):
+    # Existing v5.2–5.4 deployments used ID+1. Never rewrite them implicitly.
+    return c.get("relay_port", c["port"]+1)
+
+def validate_ports(c):
+    p = valid_port(c["port"])
+    r = valid_relay_port(relay_port(c))
+    if r in (p-1, p):
+        raise RuntimeError("中继 TCP 端口不得与 NAT 检测或 ID TCP 端口重复")
+
+
 def safe_dir(path, create=False):
     if create:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -97,6 +115,9 @@ def config():
             or c["bind"] not in ("0.0.0.0", "127.0.0.1")
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", c["image"])):
         raise RuntimeError("服务端配置校验失败")
+    if "relay_port" in c and type(c["relay_port"]) is not int:
+        raise RuntimeError("中继端口配置必须为整数")
+    validate_ports(c)
     return c
 
 def save(c):
@@ -127,9 +148,10 @@ def pair():
 
 def ports(c, role):
     p = c["port"]
-    return [(p-1, "tcp"), (p, "tcp"), (p, "udp")] if role == "hbbs" else [(p+1, "tcp")]
+    return [(p-1, "tcp"), (p, "tcp"), (p, "udp")] if role == "hbbs" else [(relay_port(c), "tcp")]
 
 def check_ports(c):
+    validate_ports(c)
     # Check available host ports before creating any containers.
     with_sockets = []
     try:
@@ -173,9 +195,9 @@ def create(c, role):
             "--workdir", "/root"]
     for port, proto in ports(c, role):
         args += ["-p", f"{c['bind']}:{port}:{port}/{proto}"]
-    args += [c["image"], role, "-p", str(c["port"] if role == "hbbs" else c["port"]+1), "-k", "_"]
+    args += [c["image"], role, "-p", str(c["port"] if role == "hbbs" else relay_port(c)), "-k", "_"]
     if role == "hbbs":
-        args += ["-r", f"{c['host']}:{c['port']+1}"]
+        args += ["-r", f"{c['host']}:{relay_port(c)}"]
     docker(*args)
 
 def key(protect=False):
@@ -298,7 +320,7 @@ def status(c):
     if not c:
         print("尚未部署 HDM RustDesk Server OSS")
         return
-    print(f"ID 服务器：{c['host']}:{c['port']}\n中继服务器：{c['host']}:{c['port']+1}\n监听地址：{c['bind']}\n镜像：{c['image']}")
+    print(f"ID 服务器：{c['host']}:{c['port']}\n中继服务器：{c['host']}:{relay_port(c)}\n监听地址：{c['bind']}\n镜像：{c['image']}")
     for role, obj in pair().items():
         state = obj["State"]["Status"] if obj else "missing"
         print(f"{role}: {state}")
@@ -307,7 +329,7 @@ def status(c):
 def client_config(c):
     print("\n========== RustDesk 客户端连接配置 ==========")
     print(f"ID 服务器：{c['host']}:{c['port']}")
-    print(f"中继服务器：{c['host']}:{c['port']+1}")
+    print(f"中继服务器：{c['host']}:{relay_port(c)}")
     print(f"Key：{key()}")
     print("API 服务器：留空")
     print("============================================")
@@ -319,6 +341,7 @@ def main():
     parser.add_argument("action", choices=["deploy", "status", "start", "stop", "restart", "update", "uninstall", "client", "logs", "backup", "detect-host", "validate-host", "preflight"])
     parser.add_argument("--host")
     parser.add_argument("--port", type=valid_port, default=21116)
+    parser.add_argument("--relay-port", type=valid_relay_port, default=21117)
     parser.add_argument("--bind", choices=["0.0.0.0", "127.0.0.1"], default="0.0.0.0")
     a = parser.parse_args()
     os.umask(0o077)
@@ -337,7 +360,7 @@ def main():
     if a.action == "preflight":
         if BASE.exists() and config():
             raise RuntimeError("已有保存配置；请使用启动或更新，避免覆盖现有服务器")
-        candidate = dict(host=valid_host(a.host or ""), port=a.port, bind=a.bind)
+        candidate = dict(host=valid_host(a.host or ""), port=a.port, relay_port=a.relay_port, bind=a.bind)
         try:
             check_ports(candidate)
         except RuntimeError as exc:
@@ -368,7 +391,7 @@ def main():
                 raise RuntimeError("已有保存配置；请使用启动或更新，避免覆盖现有服务器")
             if not a.host:
                 raise RuntimeError("必须指定客户端可达的地址")
-            new = dict(host=valid_host(a.host), port=a.port, bind=a.bind)
+            new = dict(host=valid_host(a.host), port=a.port, relay_port=a.relay_port, bind=a.bind)
             check_ports(new)
             new["image"] = pull()
             replace(new, None)
