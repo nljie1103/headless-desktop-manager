@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.1.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.2.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -64,6 +64,10 @@ sudo hdm
 **DRM 不是 X11/Wayland 的替代协议。** DRM/KMS 提供内核显示输出；Xorg 通常提供 X11；LightDM/GDM3 负责登录界面；XFCE、MATE 和 GNOME 提供桌面。若云主机已经有 connected 的虚拟 DRM 输出，先测试它，**不需要同时安装 Dummy、Xvfb、VKMS**。
 
 Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` 强行恢复 GNOME Xorg。对 RustDesk 的登录前远控，优先尝试 XFCE + X11 / LightDM，并分别验证密码登录、键鼠、锁屏和重启。更多内容见 [Ubuntu 26 ARM64 指南](docs/ubuntu26-arm64.md) 与 [兼容矩阵](docs/testing-and-limitations.md)。
+
+## 🌐 RustDesk Server OSS
+
+在菜单 **6 → 14** 一键部署官方开源 ID / 中继服务器（Docker）。无需桌面或客户端；支持启停、更新、备份、连接配置及保留数据卸载。详见 [服务端部署](docs/rustdesk-server.md)。
 
 ## 🧪 无 systemd 容器（实验）
 

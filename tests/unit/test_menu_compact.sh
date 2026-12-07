@@ -24,7 +24,7 @@ python3 - "$ROOT" <<'PYTEST'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1])
 rows=[line.split('|') for line in (root/'ui/menus.tsv').read_text().splitlines() if line and not line.startswith('#')]
-assert len(rows)<=80 and len({r[3] for r in rows}) == len(rows)
+assert len(rows)<=90 and len({r[3] for r in rows}) == len(rows)
 assert [r[2] for r in rows if r[0]=='root'] == [
     '显示输出','登录管理器','图形协议','桌面环境',
     '图形会话','RustDesk','设备 ID','HDM 管理']

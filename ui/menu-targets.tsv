@@ -53,6 +53,16 @@
 6.11|new:rustdesk-permissions
 6.12|new:rustdesk-permission-diagnose
 6.13|new:rustdesk-local
+6.14.1|new:server-deploy
+6.14.2|new:server-status
+6.14.3|new:server-start
+6.14.4|new:server-stop
+6.14.5|new:server-restart
+6.14.6|new:server-update
+6.14.7|new:server-client
+6.14.8|new:server-logs
+6.14.9|new:server-backup
+6.14.10|new:server-uninstall
 7.1|7.8.1
 7.2|new:rustdesk-server
 7.3|new:id-server-status
