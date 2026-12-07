@@ -2,6 +2,9 @@
 from pathlib import Path
 import importlib.util
 import socket
+import contextlib
+import io
+from unittest.mock import patch
 import subprocess
 import sys
 
@@ -66,3 +69,24 @@ else:
 assert "7.1|new:server-deploy" in (root/"ui/menu-targets.tsv").read_text()
 assert "7.10|new:server-uninstall" in (root/"ui/menu-targets.tsv").read_text()
 print("PASS RustDesk OSS server port bounds, endpoint validation, conflict detection, container ownership, secure defaults and menu routes")
+
+assert m.public_ipv4("8.8.8.8\n") == "8.8.8.8"
+for bad in ("", "192.168.0.1", "10.0.0.1", "100.64.0.1", "127.0.0.1", "224.0.0.1", "203.0.113.10", "not-an-ip"):
+    assert m.public_ipv4(bad) == ""
+with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1.1.1.1 via 8.8.8.1 dev eth0 src 8.8.8.8", "")), patch.object(m.http.client, "HTTPSConnection") as connection:
+    assert m.detect_host() == "8.8.8.8"
+    connection.assert_not_called()
+with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1.1.1.1 dev eth0 src 10.0.0.2", "")), patch.object(m.http.client, "HTTPSConnection") as connection:
+    response = connection.return_value.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b"8.8.4.4"
+    assert m.detect_host() == "8.8.4.4"
+    response.read.return_value = b"10.0.0.2"
+    assert m.detect_host() == ""
+with patch.object(m, "key", return_value="PUBLIC_KEY"), contextlib.redirect_stdout(io.StringIO()) as output:
+    m.client_config(c)
+assert "ID 服务器：example.com:21116" in output.getvalue()
+assert "中继服务器：example.com:21117" in output.getvalue()
+assert "Key：PUBLIC_KEY" in output.getvalue()
+assert "API 服务器：留空" in output.getvalue()
+print("PASS public IPv4 detection, HTTPS fallback and shared client configuration output")
