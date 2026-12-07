@@ -30,24 +30,31 @@ hdm_server_input_check() {
   esac
 }
 detected=8.8.8.8 has_docker=no ready=no conflict=no
-output=$(printf '\n\n' | hdm_server_deploy)
-[[ $output == *'INSTALL docker.io'* && $output == *'systemctl start docker.service'* && $output == *'systemctl enable docker.service'* && $output == *'DEPLOY:deploy --host 8.8.8.8 --port 21116'* ]]
+output=$(printf '\n\n\n' | hdm_server_deploy)
+[[ $output == *'INSTALL docker.io'* && $output == *'systemctl start docker.service'* && $output == *'systemctl enable docker.service'* && $output == *'DEPLOY:deploy --host 8.8.8.8 --port 21116 --relay-port 21117'* ]]
 has_docker=yes ready=yes conflict=yes
-output=$(printf 'rd.example.com\n\n32116\n' | hdm_server_deploy)
-[[ $output == *'端口冲突'* && $output == *'DEPLOY:deploy --host rd.example.com --port 32116'* && $output != *'INSTALL docker.io'* && $output != *'systemctl start'* ]]
+output=$(printf 'rd.example.com\n\n\n32116\n43117\n' | hdm_server_deploy)
+[[ $output == *'端口冲突'* && $output == *'DEPLOY:deploy --host rd.example.com --port 32116 --relay-port 43117'* && $output != *'INSTALL docker.io'* && $output != *'systemctl start'* ]]
+conflict=no
+output=$(printf 'rd.example.com\n32116\n32115\n32116\n70000\n\n' | hdm_server_deploy)
+[[ $output == *'不得与 ID 或 NAT'* && $output == *'中继端口必须'* && $output == *'DEPLOY:deploy --host rd.example.com --port 32116 --relay-port 21117'* ]]
+[[ $output != *WebSocket* && $output != *'[y/N]'* ]]
+rc=0
+output=$(printf 'rd.example.com\n\nq\n' | hdm_server_deploy) || rc=$?
+[[ $rc == 2 && $output != *DEPLOY:* ]]
 detected='' conflict=no
-output=$(printf '\nrd.example.com\nbad\n\n' | hdm_server_deploy)
-[[ $output == *'无法检测公网 IPv4'* && $output == *'端口必须'* && $output == *'DEPLOY:deploy --host rd.example.com --port 21116'* ]]
+output=$(printf '\nrd.example.com\nbad\n\n\n' | hdm_server_deploy)
+[[ $output == *'无法检测公网 IPv4'* && $output == *'端口必须'* && $output == *'DEPLOY:deploy --host rd.example.com --port 21116 --relay-port 21117'* ]]
 rc=0
 output=$(printf 'q\n' | hdm_server_deploy) || rc=$?
 [[ $rc == 2 && $output != *DEPLOY:* && $output != *INSTALL* ]]
 has_docker=no ready=no
 hdm_container_mode() { return 0; }
 rc=0
-output=$(printf 'rd.example.com\n\n' | hdm_server_deploy) || rc=$?
+output=$(printf 'rd.example.com\n\n\n' | hdm_server_deploy) || rc=$?
 [[ $rc == 2 && $output != *DEPLOY:* && $output != *INSTALL* ]]
 has_docker=yes
 rc=0
-output=$(printf 'rd.example.com\n\n' | hdm_server_deploy) || rc=$?
+output=$(printf 'rd.example.com\n\n\n' | hdm_server_deploy) || rc=$?
 [[ $rc == 2 && $output != *'systemctl start'* && $output != *DEPLOY:* ]]
 echo 'PASS no extra confirmation, automatic Docker install/start, default address/port, retry, cancellation, container guard'

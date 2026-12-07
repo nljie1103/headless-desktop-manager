@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.4.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.5.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -67,7 +67,7 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 
 ## 🌐 RustDesk Server OSS
 
-在菜单 **7 → 1** 一键部署官方开源 ID / 中继服务器（Docker）。输入地址及端口即可部署，支持公网 IPv4 检测和默认端口，成功直接显示 ID、中继地址和公钥。无需桌面或客户端；支持启停、更新、备份、连接配置及保留数据卸载。详见 [服务端部署](docs/rustdesk-server.md)。
+在菜单 **7 → 1** 一键部署官方开源 ID / 中继服务器（Docker）。输入地址、ID 端口和独立中继端口即可部署，支持公网 IPv4 检测及默认端口 21116/21117，成功直接显示 ID、中继地址和公钥。无需桌面或客户端；支持启停、更新、备份、连接配置及保留数据卸载。详见 [服务端部署](docs/rustdesk-server.md)。
 
 ## 🧪 无 systemd 容器（实验）
 

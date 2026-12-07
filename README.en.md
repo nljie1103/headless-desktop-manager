@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.4.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.5.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -96,4 +96,4 @@ Experimental non-systemd X11 sessions: see [container mode](docs/container-mode.
 
 ## RustDesk Server OSS
 
-Menu 7 → 1 deploys the official Docker-based OSS ID/relay server independently of the desktop and client, with optional detected IPv4, default port, automatic Docker setup on supported systems and immediate client connection details. See [server setup](docs/rustdesk-server.md).
+Menu 7 → 1 deploys the official Docker-based OSS ID/relay server independently of the desktop and client, with optional detected IPv4, independent ID/relay ports (defaults 21116/21117), automatic Docker setup on supported systems and immediate client connection details. See [server setup](docs/rustdesk-server.md).
