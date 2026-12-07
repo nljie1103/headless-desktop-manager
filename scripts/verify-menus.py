@@ -41,7 +41,7 @@ for raw in (root / "ui/menu-targets.tsv").read_text(encoding="utf-8").splitlines
 leaves = ids - parents
 assert set(mapped) == leaves, {"missing": sorted(leaves - mapped.keys()),
                                "orphan": sorted(mapped.keys() - leaves)}
-assert 40 <= len(rows) <= 80 and 30 <= len(mapped) <= 70
+assert 40 <= len(rows) <= 90 and 30 <= len(mapped) <= 80
 assert all(r[3].count(".") <= 2 for r in rows), "More than 3 menu levels"
 result = subprocess.run([sys.executable, str(root / "scripts/build-menus-v2.py"), "--check"],
                         capture_output=True, text=True, check=False)

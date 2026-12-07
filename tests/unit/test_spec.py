@@ -3,7 +3,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 lines = (root / 'ui/menus.tsv').read_text(encoding='utf-8').splitlines()
 rows = [line.split('|') for line in lines if line and not line.startswith('#')]
-assert 50 <= len(rows) <= 80
+assert 50 <= len(rows) <= 90
 assert [r[2] for r in rows if r[0] == 'root'] == [
     '显示输出', '登录管理器', '图形协议', '桌面环境',
     '图形会话', 'RustDesk', '设备 ID', 'HDM 管理']

@@ -314,6 +314,16 @@ hdm_v2_dispatch() {
     rustdesk-install) hdm_v2_rustdesk_install ;;
     rustdesk-update) hdm_v2_rustdesk_install ;;
     rustdesk-local) hdm_rustdesk_install_local ;;
+    server-deploy) hdm_server_action deploy ;;
+    server-status) hdm_server_action status ;;
+    server-start) hdm_server_action start ;;
+    server-stop) hdm_server_action stop ;;
+    server-restart) hdm_server_action restart ;;
+    server-update) hdm_server_action update ;;
+    server-client) hdm_server_action client ;;
+    server-logs) hdm_server_action logs ;;
+    server-backup) hdm_server_action backup ;;
+    server-uninstall) hdm_server_action uninstall ;;
     rustdesk-remove) hdm_rustdesk_uninstall ;;
     script-update) hdm_v2_update_release ;;
     script-uninstall-preview) hdm_v2_uninstall_preview ;;
