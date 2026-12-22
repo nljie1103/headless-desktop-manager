@@ -9,6 +9,7 @@ This directory starts the browser-based console over the existing HDM engine. It
 - API refuses to start as root and refuses to start without a valid private token file.
 - Fixed allowlist of read-only CLI arguments; no shell or arbitrary-command endpoint.
 - Dedicated fast live-resource endpoint for CPU utilization, memory, root/data disk, network rates, uptime and process count.
+- Authenticated read-only software inventory for installed Debian packages and visible desktop application launchers; raw Exec commands are never exposed.
 - No permissive CORS; deployment is same-origin behind a loopback reverse proxy.
 
 ## Development

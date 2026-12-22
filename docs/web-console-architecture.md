@@ -28,8 +28,9 @@ A later privileged agent may be introduced over a permission-restricted Unix dom
 | GET | /api/v1/system/diagnosis | Bearer | Existing actionable diagnosis JSON |
 | GET | /api/v1/system/desktop-chain | Bearer | Existing seven-stage chain JSON |
 | GET | /api/v1/system/resources | Bearer | Fast live CPU, memory, disk, network, uptime and process snapshot |
+| GET | /api/v1/system/software | Bearer | Read-only installed Debian package and desktop application inventory |
 
-There are deliberately no write endpoints in this milestone. The resources endpoint uses a dedicated bounded read-only sampler and is polled by the browser every three seconds; the slower full diagnostic snapshot is not repeatedly executed for live charts.
+There are deliberately no write endpoints in this milestone. The software inventory deliberately omits desktop Exec command lines; future launch actions must resolve a validated desktop ID through a constrained agent. The resources endpoint uses a dedicated bounded read-only sampler and is polled by the browser every three seconds; the slower full diagnostic snapshot is not repeatedly executed for live charts.
 
 ## Security requirements
 

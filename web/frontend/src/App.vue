@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 
 type Json = Record<string, any>
-type Page = 'overview' | 'desktop' | 'rustdesk' | 'diagnosis' | 'tasks'
+type Page = 'overview' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks'
 
 const page = ref<Page>('overview')
 const token = ref('')
@@ -11,6 +11,11 @@ const loading = ref(false)
 const error = ref('')
 const overview = ref<Json | null>(null)
 const diagnosis = ref<Json | null>(null)
+const software = ref<Json | null>(null)
+const softwareLoading = ref(false)
+const softwareError = ref('')
+const softwareQuery = ref('')
+const softwareView = ref<'apps' | 'packages'>('apps')
 const chain = ref<Json | Json[] | null>(null)
 const liveResources = ref<Json | null>(null)
 const resourceHistory = ref<number[]>([])
@@ -20,6 +25,7 @@ const lastUpdated = ref('')
 const nav = [
   { id: 'overview', label: '总览', icon: '◫', group: '工作台' },
   { id: 'desktop', label: '桌面与显示', icon: '▣', group: '系统管理' },
+  { id: 'software', label: '软件中心', icon: '▦', group: '系统管理' },
   { id: 'rustdesk', label: '远程访问', icon: '⌁', group: '系统管理' },
   { id: 'diagnosis', label: '诊断中心', icon: '⌕', group: '维护' },
   { id: 'tasks', label: '任务中心', icon: '≡', group: '维护' },
@@ -39,6 +45,18 @@ const cpuHistory = computed(() => resourceHistory.value.slice(-36))
 const network = computed(() => resources.value?.network ?? {})
 const rootDisk = computed(() => resources.value?.disk?.root ?? overview.value?.resources?.disk ?? {})
 const dataDisk = computed(() => resources.value?.disk?.data ?? {})
+const filteredApps = computed(() => {
+  const query = softwareQuery.value.trim().toLocaleLowerCase()
+  const apps = software.value?.applications ?? []
+  if (!query) return apps
+  return apps.filter((app: Json) => [app.name, app.description, app.id, ...(app.categories ?? [])].join(' ').toLocaleLowerCase().includes(query))
+})
+const filteredPackages = computed(() => {
+  const query = softwareQuery.value.trim().toLocaleLowerCase()
+  const packages = software.value?.packages ?? []
+  if (!query) return packages
+  return packages.filter((item: Json) => (item.name + ' ' + item.version).toLocaleLowerCase().includes(query))
+})
 function formatBytes(value: unknown) {
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
@@ -123,6 +141,7 @@ async function loadData() {
     liveResources.value = resourcesResult as Json
     connected.value = true
     startResourcePolling()
+    if (page.value === 'software') void loadSoftware()
     lastUpdated.value = new Date().toLocaleString()
   } catch (e) {
     connected.value = false
@@ -132,9 +151,22 @@ async function loadData() {
     loading.value = false
   }
 }
+async function loadSoftware() {
+  if (!connected.value || softwareLoading.value) return
+  softwareLoading.value = true
+  softwareError.value = ''
+  try {
+    software.value = await api('/api/v1/system/software') as Json
+  } catch (e) {
+    softwareError.value = e instanceof Error ? e.message : '读取软件清单失败'
+  } finally {
+    softwareLoading.value = false
+  }
+}
 function selectPage(id: Page) {
   page.value = id
   if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
+  if (id === 'software' && !software.value && connected.value) void loadSoftware()
 }
 </script>
 
@@ -192,6 +224,46 @@ function selectPage(id: Page) {
           <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor，只读展示</p></div></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
 
           <template v-else-if="page === 'desktop'"><section class="panel full-panel"><div class="panel-heading"><div><h3>桌面与显示状态</h3><p>当前阶段仅开放状态读取，系统变更功能尚未开放</p></div><span class="section-tag">READ ONLY</span></div><div class="detail-grid"><div><small>GDM3</small><b>{{ statusLabel(display.gdm3_service) }}</b></div><div><small>LightDM</small><b>{{ statusLabel(display.lightdm_service) }}</b></div><div><small>Xorg 进程</small><b>{{ statusLabel(display.xorg_running) }}</b></div><div><small>X11 Socket</small><b>{{ statusLabel(display.x11_socket_present) }}</b></div><div><small>活动图形会话</small><b>{{ sessions.length }}</b></div><div><small>Dummy 配置</small><b>{{ statusLabel(display.hdm_dummy_config_present) }}</b></div></div></section></template>
+
+          <template v-else-if="page === 'software'">
+            <section class="panel full-panel software-panel">
+              <div class="panel-heading">
+                <div><h3>已安装软件</h3><p>扫描系统包管理器与桌面应用入口；当前仅提供只读清单</p></div>
+                <span class="section-tag">READ ONLY</span>
+              </div>
+              <div class="software-summary">
+                <div><b>{{ software?.application_count ?? '—' }}</b><small>桌面应用</small></div>
+                <div><b>{{ software?.package_count ?? '—' }}</b><small>已安装软件包</small></div>
+                <el-button :loading="softwareLoading" @click="loadSoftware">重新扫描</el-button>
+              </div>
+              <div class="software-toolbar">
+                <div class="software-tabs">
+                  <button :class="{ selected: softwareView === 'apps' }" @click="softwareView = 'apps'">桌面应用</button>
+                  <button :class="{ selected: softwareView === 'packages' }" @click="softwareView = 'packages'">全部软件包</button>
+                </div>
+                <el-input v-model="softwareQuery" clearable placeholder="搜索名称、包名或版本…" />
+              </div>
+              <div v-if="softwareError" class="error-banner">{{ softwareError }}</div>
+              <div v-if="softwareLoading && !software" class="empty-large"><b>正在扫描已安装软件…</b></div>
+              <template v-else-if="softwareView === 'apps'">
+                <div class="application-grid">
+                  <article v-for="app in filteredApps" :key="app.id" class="application-card">
+                    <div class="application-icon">▣</div>
+                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.id }}</code></div>
+                  </article>
+                  <div v-if="!filteredApps.length" class="empty-state">没有匹配的桌面应用。</div>
+                </div>
+              </template>
+              <template v-else>
+                <div class="package-list">
+                  <div class="package-row package-header"><span>软件包</span><span>已安装版本</span></div>
+                  <div v-for="item in filteredPackages" :key="item.name" class="package-row"><span>{{ item.name }}</span><code>{{ item.version }}</code></div>
+                  <div v-if="!filteredPackages.length" class="empty-state">没有匹配的软件包。</div>
+                </div>
+              </template>
+              <div class="software-note">当前不会执行启动、安装、更新或卸载操作。后续操作将通过受限权限代理完成，并提供任务记录与风险确认。</div>
+            </section>
+          </template>
 
           <template v-else-if="page === 'rustdesk'"><section class="panel full-panel"><div class="panel-heading"><div><h3>RustDesk 客户端</h3><p>服务运行状态不等于外部远程连接成功</p></div></div><div class="detail-grid"><div><small>服务状态</small><b>{{ statusLabel(rustdesk.service) }}</b></div><div><small>外部连接</small><b>未实测</b></div><div><small>认证状态</small><b>未实测</b></div><div><small>HDM 版本</small><b>v{{ version }}</b></div></div></section></template>
 

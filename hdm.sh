@@ -12,7 +12,7 @@ for module in \
 done
 # Diagnostic and informational operations must be read-only, even when run as root.
 case "${1:-}" in
-  --help|-h|--version|--menu-tree|--self-test|--diagnose|--doctor|--doctor-json|--status-json|--resources-json|--quick-status|--preflight|--rustdesk-permissions|--check-update|--server-status|--container-status|--session-status|--readiness|--chain|--chain-json)
+  --help|-h|--version|--menu-tree|--self-test|--diagnose|--doctor|--doctor-json|--status-json|--resources-json|--software-json|--quick-status|--preflight|--rustdesk-permissions|--check-update|--server-status|--container-status|--session-status|--readiness|--chain|--chain-json)
     hdm_init readonly ;;
   *) hdm_init ;;
 esac
@@ -41,6 +41,7 @@ Headless Desktop Manager (HDM)
   sudo hdm --quick-resume        Resume missing/failed install steps (confirms safety)
   hdm --status-json              Read-only machine-readable health report
   hdm --resources-json           Fast live CPU, memory, disk and network snapshot
+  hdm --software-json            Read-only installed packages and desktop applications
   hdm --check-update             Check GitHub Releases and main preview branch
   sudo hdm --update-main         Update manager from pinned GitHub main commit
   sudo hdm --confirm-display     Confirm new Xorg/GDM config, cancel recovery timer
@@ -68,6 +69,7 @@ HELP
   --quick-resume) hdm_quick_install; exit $?;;
   --status-json) hdm_diag_status_json; exit $?;;
   --resources-json) python3 -B "$HDM_ROOT/modules/diagnostics/resources_json.py"; exit $?;;
+  --software-json) python3 -B "$HDM_ROOT/modules/diagnostics/software_json.py"; exit $?;;
   --check-update) hdm_update_check; exit $?;;
   --update-preview|--update-main) hdm_update_preview_install; exit $?;;
   --confirm-display) hdm_recovery_confirm; exit $?;;

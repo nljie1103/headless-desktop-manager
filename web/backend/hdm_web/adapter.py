@@ -10,7 +10,7 @@ class HDMCommandError(RuntimeError):
 
 class HDMReadOnlyAdapter:
     """Narrow adapter to HDM's existing read-only CLI; never accepts user commands."""
-    ALLOWED = {"--status-json", "--doctor-json", "--chain-json", "--resources-json"}
+    ALLOWED = {"--status-json", "--doctor-json", "--chain-json", "--resources-json", "--software-json"}
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -58,6 +58,12 @@ class HDMReadOnlyAdapter:
 
     def desktop_chain(self) -> list[Any]:
         return self._read_json("--chain-json")
+
+    def software(self) -> dict[str, Any]:
+        payload = self._read_json("--software-json")
+        if not isinstance(payload, dict) or payload.get("schema") != 1 or not isinstance(payload.get("packages"), list) or not isinstance(payload.get("applications"), list):
+            raise HDMCommandError("HDM returned an unexpected software inventory shape")
+        return payload
 
     def resources(self) -> dict[str, Any]:
         payload = self._read_json("--resources-json")

@@ -25,6 +25,11 @@ class AdapterTests(unittest.TestCase):
         self.executable.chmod(0o700)
         self.assertEqual(self.adapter.resources()["cpu"]["usage_percent"], 12.5)
 
+    def test_software_inventory_validates_schema_and_lists(self):
+        self.executable.write_text("#!/bin/sh\necho '{\"schema\":1,\"packages\":[],\"applications\":[]}'\n")
+        self.executable.chmod(0o700)
+        self.assertEqual(self.adapter.software()["schema"], 1)
+
     def test_desktop_chain_accepts_the_existing_array_contract(self):
         self.executable.write_text("""#!/bin/sh
 echo '[{"name":"显示输出","state":"unknown"}]'

@@ -11,6 +11,7 @@ class FakeAdapter:
     def diagnosis(self): return {"findings": []}
     def desktop_chain(self): return [{"name": "显示输出", "state": "unknown"}]
     def resources(self): return {"schema": 1, "cpu": {"usage_percent": 12.5}}
+    def software(self): return {"schema": 1, "package_count": 2, "application_count": 1, "packages": [], "applications": [{"name": "Firefox"}]}
 
 class ApiContractTests(unittest.TestCase):
     def setUp(self):
@@ -53,6 +54,13 @@ class ApiContractTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {self.token.decode()}"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["cpu"]["usage_percent"], 12.5)
+
+    def test_software_inventory_requires_bearer_and_returns_catalog(self):
+        self.assertEqual(self.client.get("/api/v1/system/software").status_code, 401)
+        response = self.client.get("/api/v1/system/software",
+            headers={"Authorization": f"Bearer {self.token.decode()}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["applications"][0]["name"], "Firefox")
 
     def test_arbitrary_shell_and_write_routes_do_not_exist(self):
         self.assertEqual(self.client.post("/api/v1/execute", json={"command": "id"}).status_code, 404)

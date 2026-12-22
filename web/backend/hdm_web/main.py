@@ -54,3 +54,9 @@ async def desktop_chain():
 async def system_resources():
     try: return adapter().resources()
     except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/system/software", dependencies=[Depends(require_bearer)])
+async def system_software():
+    try: return adapter().software()
+    except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
