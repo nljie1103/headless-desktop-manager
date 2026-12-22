@@ -10,12 +10,11 @@ HDM's primary interactive experience is moving toward a browser-based management
             | same-origin HTTPS
             v
     FastAPI Web API (unprivileged service account)
-            | fixed read-only CLI adapter (initial milestone)
-            v
-    Existing HDM CLI and diagnostic modules
-            |
-            v
-    Linux host / container runtime
+        | fixed read-only CLI adapter       | ticket-gated WebSocket bridge
+        v                                   v
+    Existing HDM diagnostics             127.0.0.1 VNC TCP listener
+        |                                   |
+        +-------------------- Linux desktop -+
 
 A later privileged agent may be introduced over a permission-restricted Unix domain socket. It must expose named operations with validated schemas, never arbitrary shell strings, arbitrary paths, or caller-selected executables.
 
@@ -29,8 +28,11 @@ A later privileged agent may be introduced over a permission-restricted Unix dom
 | GET | /api/v1/system/desktop-chain | Bearer | Existing seven-stage chain JSON |
 | GET | /api/v1/system/resources | Bearer | Fast live CPU, memory, disk, network, uptime and process snapshot |
 | GET | /api/v1/system/software | Bearer | Read-only installed Debian package and desktop application inventory |
+| GET | /api/v1/desktop/status | Bearer | noVNC asset and loopback VNC availability |
+| POST | /api/v1/desktop/session | Bearer | Issue a 30-second, single-use desktop WebSocket ticket |
+| WS | /api/v1/desktop/ws | Same-origin + single-use subprotocol ticket | Binary VNC-to-WebSocket bridge; one interactive connection at a time |
 
-There are deliberately no write endpoints in this milestone. The software inventory deliberately omits desktop Exec command lines; future launch actions must resolve a validated desktop ID through a constrained agent. The resources endpoint uses a dedicated bounded read-only sampler and is polled by the browser every three seconds; the slower full diagnostic snapshot is not repeatedly executed for live charts.
+There are deliberately no system-management write endpoints in this milestone; the desktop WebSocket is the only interactive input channel. The software inventory deliberately omits desktop Exec command lines; future launch actions must resolve a validated desktop ID through a constrained agent. The resources endpoint uses a dedicated bounded read-only sampler and is polled by the browser every three seconds; the slower full diagnostic snapshot is not repeatedly executed for live charts.
 
 ## Security requirements
 
@@ -43,6 +45,18 @@ There are deliberately no write endpoints in this milestone. The software invent
 7. Raw stderr, secrets, RustDesk credentials, and arbitrary command output are never returned to the browser.
 8. No unrestricted sudoers entry is permitted.
 9. Future write actions require task persistence, operation locks, audit records, typed parameters, risk tiers, explicit confirmation for destructive actions, and rollback integration.
+
+## Browser desktop security and runtime
+
+- noVNC is served from the operating-system package at /usr/share/novnc on the same origin; the browser never connects directly to a VNC port.
+- The VNC target is restricted to a literal loopback IP. Public or LAN VNC targets are rejected at configuration load.
+- A Bearer-authenticated POST issues a random, in-memory ticket valid for 30 seconds and one WebSocket upgrade only. The ticket is sent as an unselected WebSocket subprotocol, never as a URL query parameter.
+- The WebSocket endpoint validates the browser Origin and requires the binary RFB subprotocol plus the one-time ticket. It bridges binary frames to the fixed loopback TCP target; it does not accept host, port, or command values from the browser.
+- Only one interactive desktop connection is allowed at a time. Disconnecting closes the upstream TCP socket. Ticket and connection state are process-local, so the API must run with exactly one worker until a shared ticket/lock store is introduced.
+- The reverse proxy must preserve WebSocket Upgrade headers and use HTTPS/WSS externally. Do not publish the VNC TCP port or a standalone unauthenticated websockify listener.
+- Install the novnc package and configure an existing TigerVNC/X11 VNC server to listen on loopback only. VNC password authentication is supported by the noVNC client; the HDM token and VNC password remain separate credentials.
+- The current milestone connects to an already-running VNC server. It does not create, reconfigure, or restart the user's graphical session automatically.
+- Example reverse-proxy requirements: /api/ must proxy to the loopback API with HTTP/1.1, preserve Host, forward Upgrade and Connection headers, and use a long read timeout for desktop sessions. /novnc/ must proxy to the same API origin without changing the path. Never proxy or publish the VNC TCP port.
 
 ## Runtime compatibility
 

@@ -101,7 +101,10 @@ Menu 7 → 1 deploys the official Docker-based OSS ID/relay server independently
 ## Web Console (in development)
 
 HDM is adding a browser-based management console while retaining sudo hdm as
-its SSH recovery and advanced-maintenance interface. The current Web milestone
-is read-only and authenticated: system status, diagnosis, and desktop dependency
-chain, plus a dedicated live sampler for CPU, memory, disk, and network rates and a read-only installed-software inventory. Install, removal, service-control, and other system write operations are
-not exposed yet. See the [Web Console architecture](docs/web-console-architecture.md).
+its SSH recovery and advanced-maintenance interface. The current milestone
+provides authenticated system status, diagnosis, software inventory, live
+resource monitoring, and a same-origin authenticated browser desktop bridge.
+The desktop bridge reuses an existing VNC server bound to loopback only.
+System-changing operations such as installation, removal, and service control
+are not exposed yet.
+See the [Web Console architecture](docs/web-console-architecture.md).

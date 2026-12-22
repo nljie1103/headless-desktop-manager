@@ -1,3 +1,10 @@
+## [Unreleased] - Web Console 浏览器远程桌面
+
+- 新增 noVNC 同源静态资源入口和 loopback-only VNC TCP 到 WebSocket 桥接。
+- 新增 Bearer 认证、30 秒单次票据、WebSocket Origin 校验及单交互会话并发锁；票据不出现在 URL 中。
+- 桌面页面支持连接/断开、鼠标键盘、剪贴板、全屏、Ctrl+Alt+Del 和 VNC 密码认证。
+- 检查 /proc/net/tcp 与 tcp6，拒绝同一端口存在 wildcard 或非 loopback 监听；不创建或修改现有图形会话，不公开 VNC 原始端口。
+
 ## [Unreleased] - Web Console 实时资源监控
 
 - 新增独立的快速只读资源采样命令 `hdm --resources-json`，按 `/proc/stat` 差值计算 CPU 使用率，并采集内存、Swap、根盘、`/data`、网络吞吐、运行时间和进程数。

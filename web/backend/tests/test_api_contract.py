@@ -1,10 +1,14 @@
 from __future__ import annotations
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from hdm_web.config import Settings
 from hdm_web.main import app
+from hdm_web.desktop import DesktopTicketStore
+import asyncio
 
 class FakeAdapter:
     def overview(self): return {"schema": 1, "hdm_version": "5.5.0", "system": {"id": "ubuntu"}}
@@ -20,8 +24,14 @@ class ApiContractTests(unittest.TestCase):
         self.token = b"test-token-that-is-long-enough-for-contract-tests"
         self.token_path.write_bytes(self.token)
         self.token_path.chmod(0o600)
-        app.state.settings = Settings(Path("/not-used-in-contract-tests"), self.token_path, 12)
         app.state.adapter = FakeAdapter()
+        app.state.desktop_tickets = DesktopTicketStore()
+        app.state.desktop_lock = asyncio.Lock()
+        novnc = Path(self.tmp.name) / "novnc"
+        (novnc / "core").mkdir(parents=True)
+        (novnc / "core" / "rfb.js").write_text("// test asset")
+        app.state.settings = Settings(Path("/not-used-in-contract-tests"), self.token_path, 12,
+                                      novnc_dir=novnc)
         self.client = TestClient(app)
 
     def tearDown(self):
@@ -61,6 +71,59 @@ class ApiContractTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {self.token.decode()}"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["applications"][0]["name"], "Firefox")
+
+    def test_desktop_status_requires_bearer_and_checks_loopback_vnc(self):
+        self.assertEqual(self.client.get("/api/v1/desktop/status").status_code, 401)
+        with patch("hdm_web.main.vnc_listener_is_loopback", return_value=True), patch(
+            "hdm_web.main.can_connect_vnc", new=AsyncMock(return_value=True)
+        ):
+            response = self.client.get("/api/v1/desktop/status",
+                headers={"Authorization": f"Bearer {self.token.decode()}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["available"])
+        with patch("hdm_web.main.vnc_listener_is_loopback", return_value=False):
+            response = self.client.get("/api/v1/desktop/status",
+                headers={"Authorization": f"Bearer {self.token.decode()}"})
+        self.assertFalse(response.json()["vnc_available"])
+
+    def test_desktop_session_requires_bearer_and_issues_short_lived_ticket(self):
+        self.assertEqual(self.client.post("/api/v1/desktop/session").status_code, 401)
+        with patch("hdm_web.main.desktop_status", new=AsyncMock(return_value={
+            "available": True, "novnc_available": True, "vnc_available": True,
+            "screen": "localhost", "reason": None,
+        })):
+            response = self.client.post("/api/v1/desktop/session",
+                headers={"Authorization": f"Bearer {self.token.decode()}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["expires_in"], 30)
+        self.assertTrue(app.state.desktop_tickets.consume(response.json()["ticket"]))
+
+    def test_desktop_session_refuses_unavailable_vnc(self):
+        with patch("hdm_web.main.desktop_status", new=AsyncMock(return_value={
+            "available": False, "novnc_available": True, "vnc_available": False,
+            "screen": "localhost", "reason": "Local VNC server is not listening",
+        })):
+            response = self.client.post("/api/v1/desktop/session",
+                headers={"Authorization": f"Bearer {self.token.decode()}"})
+        self.assertEqual(response.status_code, 503)
+
+    def test_desktop_websocket_rejects_missing_or_invalid_ticket(self):
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(
+                "/api/v1/desktop/ws",
+                headers={"origin": "http://testserver"},
+                subprotocols=["binary", "hdm-ticket.not-issued"],
+            ):
+                pass
+
+    def test_desktop_websocket_rejects_cross_origin_upgrade(self):
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(
+                "/api/v1/desktop/ws",
+                headers={"origin": "https://attacker.example"},
+                subprotocols=["binary", "hdm-ticket.not-issued"],
+            ):
+                pass
 
     def test_arbitrary_shell_and_write_routes_do_not_exist(self):
         self.assertEqual(self.client.post("/api/v1/execute", json={"command": "id"}).status_code, 404)

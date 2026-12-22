@@ -16,6 +16,16 @@ const softwareLoading = ref(false)
 const softwareError = ref('')
 const softwareQuery = ref('')
 const softwareView = ref<'apps' | 'packages'>('apps')
+const desktopScreen = ref<HTMLElement | null>(null)
+const desktopClient = ref<any>(null)
+const desktopStatus = ref<Json | null>(null)
+const desktopConnecting = ref(false)
+const desktopConnected = ref(false)
+const desktopError = ref('')
+const desktopNeedsPassword = ref(false)
+const desktopPassword = ref('')
+const desktopName = ref('Linux Desktop')
+let desktopConnectTimer: ReturnType<typeof setTimeout> | undefined
 const chain = ref<Json | Json[] | null>(null)
 const liveResources = ref<Json | null>(null)
 const resourceHistory = ref<number[]>([])
@@ -122,7 +132,7 @@ function stopResourcePolling() {
   if (resourceTimer) clearInterval(resourceTimer)
   resourceTimer = undefined
 }
-onBeforeUnmount(stopResourcePolling)
+onBeforeUnmount(() => { stopResourcePolling(); disconnectDesktop() })
 
 async function loadData() {
   if (!token.value.trim()) { error.value = '请输入 HDM Web 访问令牌。'; return }
@@ -151,6 +161,113 @@ async function loadData() {
     loading.value = false
   }
 }
+async function loadDesktopStatus() {
+  if (!connected.value) return
+  try {
+    desktopStatus.value = await api('/api/v1/desktop/status') as Json
+  } catch (e) {
+    desktopError.value = e instanceof Error ? e.message : '读取桌面状态失败'
+  }
+}
+async function connectDesktop() {
+  if (!connected.value || desktopConnecting.value || desktopConnected.value) return
+  desktopConnecting.value = true
+  desktopError.value = ''
+  desktopNeedsPassword.value = false
+  desktopPassword.value = ''
+  try {
+    const status = await api('/api/v1/desktop/status') as Json
+    desktopStatus.value = status
+    if (!status.available) throw new Error(status.reason || '浏览器桌面当前不可用')
+    const response = await fetch('/api/v1/desktop/session', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token.value },
+    })
+    if (response.status === 401) throw new Error('认证失败，请重新连接 HDM。')
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? '创建桌面会话失败：' + response.status)
+    const session = await response.json()
+    const novncModuleUrl: string = '/novnc/core/rfb.js'
+    const { default: RFB } = await import(/* @vite-ignore */ novncModuleUrl)
+    if (!desktopScreen.value) throw new Error('桌面显示区域尚未准备好')
+    const websocketUrl = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/api/v1/desktop/ws'
+    const client = new RFB(desktopScreen.value, websocketUrl, {
+      wsProtocols: ['binary', 'hdm-ticket.' + session.ticket],
+    })
+    client.scaleViewport = true
+    client.resizeSession = false
+    client.viewOnly = false
+    client.showDotCursor = true
+    client.background = 'rgb(11, 17, 27)'
+    client.addEventListener('connect', () => {
+      if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
+      desktopConnectTimer = undefined
+      desktopConnected.value = true
+      desktopConnecting.value = false
+      desktopError.value = ''
+      client.focus()
+    })
+    client.addEventListener('disconnect', (event: any) => {
+      if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
+      desktopConnectTimer = undefined
+      desktopConnected.value = false
+      desktopConnecting.value = false
+      desktopNeedsPassword.value = false
+      desktopPassword.value = ''
+      if (!event.detail?.clean && page.value === 'desktop') desktopError.value = '桌面连接已意外中断，请重新连接。'
+      if (desktopClient.value === client) desktopClient.value = null
+    })
+    client.addEventListener('desktopname', (event: any) => {
+      desktopName.value = event.detail?.name || 'Linux Desktop'
+    })
+    client.addEventListener('securityfailure', (event: any) => {
+      desktopError.value = event.detail?.reason || 'VNC 安全握手失败'
+    })
+    client.addEventListener('credentialsrequired', () => {
+      desktopNeedsPassword.value = true
+      desktopError.value = '此桌面启用了 VNC 密码认证，请输入该 VNC 会话密码。'
+    })
+    desktopClient.value = client
+    desktopConnectTimer = setTimeout(() => {
+      if (!desktopConnected.value && desktopConnecting.value) {
+        desktopError.value = '桌面连接超时，请检查 VNC 服务和反向代理的 WebSocket 配置。'
+        disconnectDesktop()
+      }
+    }, 15000)
+  } catch (e) {
+    desktopError.value = e instanceof Error ? e.message : '无法建立桌面连接'
+    desktopConnecting.value = false
+    desktopConnected.value = false
+  }
+}
+function disconnectDesktop() {
+  const client = desktopClient.value
+  if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
+  desktopConnectTimer = undefined
+  desktopClient.value = null
+  desktopConnected.value = false
+  desktopConnecting.value = false
+  desktopNeedsPassword.value = false
+  desktopPassword.value = ''
+  if (client) {
+    try { client.disconnect() } catch { /* the remote socket may already be closed */ }
+  }
+}
+function submitDesktopPassword() {
+  if (!desktopPassword.value || !desktopClient.value) return
+  desktopClient.value.sendCredentials({ password: desktopPassword.value })
+  desktopPassword.value = ''
+  desktopNeedsPassword.value = false
+  desktopError.value = ''
+}
+function desktopCtrlAltDel() {
+  desktopClient.value?.sendCtrlAltDel()
+}
+async function desktopFullscreen() {
+  if (!desktopScreen.value) return
+  if (document.fullscreenElement) await document.exitFullscreen()
+  else await desktopScreen.value.requestFullscreen()
+}
+
 async function loadSoftware() {
   if (!connected.value || softwareLoading.value) return
   softwareLoading.value = true
@@ -164,9 +281,11 @@ async function loadSoftware() {
   }
 }
 function selectPage(id: Page) {
+  if (page.value === 'desktop' && id !== 'desktop') disconnectDesktop()
   page.value = id
   if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
   if (id === 'software' && !software.value && connected.value) void loadSoftware()
+  if (id === 'desktop') void loadDesktopStatus()
 }
 </script>
 
@@ -187,7 +306,7 @@ function selectPage(id: Page) {
     <main class="main">
       <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><div class="avatar">HD</div></div></header>
       <section class="content">
-        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
+        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
         <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>连接到 HDM 主机</h2><p>输入在服务器上安全配置的 Web API 访问令牌。令牌仅保存在当前页面内存中。</p></div><div class="connect-form"><el-input v-model="token" type="password" show-password placeholder="HDM Web access token" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">连接主机</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
 
@@ -223,7 +342,43 @@ function selectPage(id: Page) {
 
           <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor，只读展示</p></div></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
 
-          <template v-else-if="page === 'desktop'"><section class="panel full-panel"><div class="panel-heading"><div><h3>桌面与显示状态</h3><p>当前阶段仅开放状态读取，系统变更功能尚未开放</p></div><span class="section-tag">READ ONLY</span></div><div class="detail-grid"><div><small>GDM3</small><b>{{ statusLabel(display.gdm3_service) }}</b></div><div><small>LightDM</small><b>{{ statusLabel(display.lightdm_service) }}</b></div><div><small>Xorg 进程</small><b>{{ statusLabel(display.xorg_running) }}</b></div><div><small>X11 Socket</small><b>{{ statusLabel(display.x11_socket_present) }}</b></div><div><small>活动图形会话</small><b>{{ sessions.length }}</b></div><div><small>Dummy 配置</small><b>{{ statusLabel(display.hdm_dummy_config_present) }}</b></div></div></section></template>
+          <template v-else-if="page === 'desktop'">
+            <section class="panel full-panel desktop-control-panel">
+              <div class="panel-heading">
+                <div><h3>浏览器远程桌面</h3><p>noVNC · TigerVNC · 同源认证代理</p></div>
+                <span class="desktop-state" :class="{ online: desktopConnected }"><i></i>{{ desktopConnected ? '桌面已连接' : desktopConnecting ? '正在连接' : '尚未连接' }}</span>
+              </div>
+              <div class="desktop-toolbar">
+                <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 访问令牌保护</span></div>
+                <div class="desktop-toolbar-actions">
+                  <el-button v-if="!desktopConnected" type="primary" :loading="desktopConnecting" :disabled="desktopStatus?.available === false" @click="connectDesktop">连接桌面</el-button>
+                  <el-button v-else @click="desktopCtrlAltDel">Ctrl + Alt + Del</el-button>
+                  <el-button :disabled="!desktopConnected" @click="desktopFullscreen">全屏</el-button>
+                  <el-button v-if="desktopConnected" type="danger" plain @click="disconnectDesktop">断开</el-button>
+                </div>
+              </div>
+              <div ref="desktopScreen" class="desktop-screen">
+                <div v-if="!desktopConnected" class="desktop-placeholder">
+                  <div class="desktop-placeholder-icon">▣</div>
+                  <b>{{ desktopConnecting ? '正在建立安全桌面连接…' : '准备连接 Linux 桌面' }}</b>
+                  <span>{{ desktopStatus?.available === false ? desktopStatus.reason : '连接后可直接使用鼠标、键盘、剪贴板和全屏。' }}</span>
+                  <el-button v-if="!desktopConnecting" type="primary" :disabled="desktopStatus?.available === false" @click="connectDesktop">开始远程控制</el-button>
+                </div>
+              </div>
+              <div v-if="desktopError" class="error-banner desktop-error">{{ desktopError }}</div>
+              <form v-if="desktopNeedsPassword" class="desktop-password-form" @submit.prevent="submitDesktopPassword">
+                <el-input v-model="desktopPassword" type="password" show-password placeholder="VNC 会话密码" />
+                <el-button type="primary" native-type="submit" :disabled="!desktopPassword">提交密码</el-button>
+              </form>
+              <div class="desktop-security-note"><b>连接安全</b><span>VNC 仅允许本机回环连接；浏览器必须先通过 HDM Bearer 认证，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。</span></div>
+              <div class="desktop-detail-grid">
+                <div><small>noVNC 浏览器组件</small><b>{{ desktopStatus?.novnc_available ? '已安装' : '未安装' }}</b></div>
+                <div><small>本机 VNC 服务</small><b>{{ desktopStatus?.vnc_available ? '正在监听' : '未运行' }}</b></div>
+                <div><small>活动图形会话</small><b>{{ sessions.length }}</b></div>
+                <div><small>桌面分辨率</small><b>由当前 VNC 会话决定</b></div>
+              </div>
+            </section>
+          </template>
 
           <template v-else-if="page === 'software'">
             <section class="panel full-panel software-panel">

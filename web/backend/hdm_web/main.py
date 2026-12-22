@@ -1,11 +1,17 @@
 from __future__ import annotations
+import asyncio
 import os
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, HTTPException
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from .adapter import HDMCommandError, HDMReadOnlyAdapter
 from .auth import load_token, require_bearer
 from .config import Settings
+from .desktop import DesktopTicketStore, can_connect_vnc, vnc_listener_is_loopback
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -18,6 +24,8 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("Provision a private HDM Web token before starting the API") from exc
     app.state.settings = settings
     app.state.adapter = HDMReadOnlyAdapter(settings)
+    app.state.desktop_tickets = DesktopTicketStore()
+    app.state.desktop_lock = asyncio.Lock()
     yield
 
 app = FastAPI(title="HDM Web API", version="0.1.0",
@@ -60,3 +68,127 @@ async def system_resources():
 async def system_software():
     try: return adapter().software()
     except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/desktop/status", dependencies=[Depends(require_bearer)])
+async def desktop_status():
+    settings = app.state.settings
+    assets_ready = (settings.novnc_dir / "core" / "rfb.js").is_file()
+    listener_is_private = vnc_listener_is_loopback(settings.desktop_vnc_port)
+    vnc_ready = listener_is_private and await can_connect_vnc(
+        settings.desktop_vnc_host, settings.desktop_vnc_port
+    )
+    return {
+        "available": assets_ready and vnc_ready,
+        "novnc_available": assets_ready,
+        "vnc_available": vnc_ready,
+        "screen": "localhost",
+        "reason": None if assets_ready and vnc_ready else
+            "noVNC assets are missing" if not assets_ready else "VNC must be listening on loopback only",
+    }
+
+
+@app.post("/api/v1/desktop/session", dependencies=[Depends(require_bearer)])
+async def create_desktop_session():
+    status = await desktop_status()
+    if not status["available"]:
+        raise HTTPException(status_code=503, detail=status["reason"] or "Desktop streaming is unavailable")
+    try:
+        ticket, ttl = app.state.desktop_tickets.issue()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    return {"ticket": ticket, "expires_in": ttl, "websocket": "/api/v1/desktop/ws"}
+
+
+@app.websocket("/api/v1/desktop/ws")
+async def desktop_websocket(websocket: WebSocket):
+    origin = websocket.headers.get("origin", "")
+    host = websocket.headers.get("host", "")
+    parsed_origin = urlsplit(origin)
+    if not origin or parsed_origin.scheme not in {"http", "https"} or parsed_origin.netloc.lower() != host.lower():
+        await websocket.close(code=4403)
+        return
+
+    offered = [item.strip() for item in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+    ticket = next((item.removeprefix("hdm-ticket.") for item in offered
+                   if item.startswith("hdm-ticket.")), "")
+    if "binary" not in offered or not app.state.desktop_tickets.consume(ticket):
+        await websocket.close(code=4401)
+        return
+
+    settings = app.state.settings
+    if not vnc_listener_is_loopback(settings.desktop_vnc_port):
+        await websocket.close(code=4403)
+        return
+
+    lock = app.state.desktop_lock
+    if lock.locked():
+        await websocket.close(code=4409)
+        return
+    await lock.acquire()
+    writer = None
+    try:
+        settings = app.state.settings
+        await websocket.accept(subprotocol="binary")
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(settings.desktop_vnc_host, settings.desktop_vnc_port), timeout=3
+        )
+
+        async def browser_to_vnc():
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                payload = message.get("bytes")
+                if payload is None:
+                    raise ValueError("Only binary VNC frames are accepted")
+                writer.write(payload)
+                await writer.drain()
+
+        async def vnc_to_browser():
+            while True:
+                payload = await reader.read(65536)
+                if not payload:
+                    return
+                await websocket.send_bytes(payload)
+
+        tasks = [asyncio.create_task(browser_to_vnc()), asyncio.create_task(vnc_to_browser())]
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            try:
+                task.result()
+            except (WebSocketDisconnect, asyncio.CancelledError):
+                pass
+            except Exception:
+                if websocket.application_state.name == "CONNECTED":
+                    try:
+                        await websocket.close(code=1011)
+                    except (RuntimeError, OSError, WebSocketDisconnect):
+                        pass
+    except (OSError, asyncio.TimeoutError, ValueError, WebSocketDisconnect):
+        if websocket.application_state.name == "CONNECTED":
+            try:
+                await websocket.close(code=1011)
+            except (RuntimeError, OSError, WebSocketDisconnect):
+                pass
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+        if websocket.application_state.name == "CONNECTED":
+            try:
+                await websocket.close(code=1000)
+            except (RuntimeError, OSError, WebSocketDisconnect):
+                pass
+        lock.release()
+
+
+_novnc_dir = Path(os.environ.get("HDM_WEB_NOVNC_DIR", "/usr/share/novnc"))
+if (_novnc_dir / "core" / "rfb.js").is_file():
+    app.mount("/novnc", StaticFiles(directory=str(_novnc_dir), html=False), name="novnc")
