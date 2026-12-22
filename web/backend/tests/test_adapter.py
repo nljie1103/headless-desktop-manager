@@ -20,6 +20,11 @@ class AdapterTests(unittest.TestCase):
     def test_fixed_read_only_argument(self):
         self.assertEqual(self.adapter._read_json("--status-json")["argument"], "--status-json")
 
+    def test_live_resources_uses_a_fixed_read_only_argument(self):
+        self.executable.write_text("#!/bin/sh\necho '{\"schema\":1,\"cpu\":{\"usage_percent\":12.5}}'\n")
+        self.executable.chmod(0o700)
+        self.assertEqual(self.adapter.resources()["cpu"]["usage_percent"], 12.5)
+
     def test_desktop_chain_accepts_the_existing_array_contract(self):
         self.executable.write_text("""#!/bin/sh
 echo '[{"name":"显示输出","state":"unknown"}]'

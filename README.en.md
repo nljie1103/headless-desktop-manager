@@ -103,5 +103,5 @@ Menu 7 → 1 deploys the official Docker-based OSS ID/relay server independently
 HDM is adding a browser-based management console while retaining sudo hdm as
 its SSH recovery and advanced-maintenance interface. The current Web milestone
 is read-only and authenticated: system status, diagnosis, and desktop dependency
-chain. Install, removal, service-control, and other system write operations are
+chain, plus a dedicated live sampler for CPU, memory, disk, and network rates. Install, removal, service-control, and other system write operations are
 not exposed yet. See the [Web Console architecture](docs/web-console-architecture.md).

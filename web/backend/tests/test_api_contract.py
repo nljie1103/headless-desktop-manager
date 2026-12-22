@@ -10,6 +10,7 @@ class FakeAdapter:
     def overview(self): return {"schema": 1, "hdm_version": "5.5.0", "system": {"id": "ubuntu"}}
     def diagnosis(self): return {"findings": []}
     def desktop_chain(self): return [{"name": "显示输出", "state": "unknown"}]
+    def resources(self): return {"schema": 1, "cpu": {"usage_percent": 12.5}}
 
 class ApiContractTests(unittest.TestCase):
     def setUp(self):
@@ -45,6 +46,13 @@ class ApiContractTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {self.token.decode()}"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["name"], "显示输出")
+
+    def test_live_resource_endpoint_requires_bearer_and_returns_snapshot(self):
+        self.assertEqual(self.client.get("/api/v1/system/resources").status_code, 401)
+        response = self.client.get("/api/v1/system/resources",
+            headers={"Authorization": f"Bearer {self.token.decode()}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cpu"]["usage_percent"], 12.5)
 
     def test_arbitrary_shell_and_write_routes_do_not_exist(self):
         self.assertEqual(self.client.post("/api/v1/execute", json={"command": "id"}).status_code, 404)

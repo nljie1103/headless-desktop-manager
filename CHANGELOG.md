@@ -1,3 +1,10 @@
+## [Unreleased] - Web Console 实时资源监控
+
+- 新增独立的快速只读资源采样命令 `hdm --resources-json`，按 `/proc/stat` 差值计算 CPU 使用率，并采集内存、Swap、根盘、`/data`、网络吞吐、运行时间和进程数。
+- Web API 新增 Bearer Token 保护的 `/api/v1/system/resources`，不再为实时图表反复运行完整诊断。
+- Web 总览每 3 秒刷新资源数据，展示 CPU 趋势、内存、系统盘/数据盘和网络收发速率。
+- 新增资源采样与 API 契约测试；保持无写操作、无任意命令执行的安全边界。
+
 # HDM 更新记录
 
 > 详细历史仍保留在既有 [Releases](https://github.com/nljie1103/headless-desktop-manager/releases) 和 Git 提交历史中。主分支这里只记录当前架构与关键升级节点，不保留大量已被替代的旧版菜单路径。

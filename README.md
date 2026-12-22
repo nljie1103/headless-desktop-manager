@@ -111,6 +111,6 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 ## Web Console（开发中）
 
 HDM 正在增加浏览器管理控制台，保留现有 sudo hdm 作为 SSH 救援与高级维护入口。
-当前 Web 阶段仅提供经过认证的只读状态、诊断和桌面依赖链；尚未开放安装、
+当前 Web 阶段提供经过认证的只读状态、诊断、桌面依赖链，以及独立快速采样的 CPU、内存、磁盘、网络实时资源接口；尚未开放安装、
 卸载、服务控制或其他系统写操作。架构和开发方式见
 [Web Console 架构说明](docs/web-console-architecture.md)。

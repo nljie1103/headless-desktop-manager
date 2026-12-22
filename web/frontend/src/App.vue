@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 
 type Json = Record<string, any>
 type Page = 'overview' | 'desktop' | 'rustdesk' | 'diagnosis' | 'tasks'
@@ -12,6 +12,9 @@ const error = ref('')
 const overview = ref<Json | null>(null)
 const diagnosis = ref<Json | null>(null)
 const chain = ref<Json | Json[] | null>(null)
+const liveResources = ref<Json | null>(null)
+const resourceHistory = ref<number[]>([])
+let resourceTimer: ReturnType<typeof setInterval> | undefined
 const lastUpdated = ref('')
 
 const nav = [
@@ -25,19 +28,30 @@ const nav = [
 const system = computed(() => overview.value?.system ?? {})
 const display = computed(() => overview.value?.display ?? {})
 const rustdesk = computed(() => overview.value?.rustdesk ?? {})
-const resources = computed(() => overview.value?.resources ?? {})
+const resources = computed(() => liveResources.value ?? overview.value?.resources ?? {})
 const sessions = computed(() => overview.value?.sessions ?? [])
 const chainNodes = computed(() => Array.isArray(chain.value) ? chain.value : ((chain.value as Json | null)?.nodes ?? (chain.value as Json | null)?.stages ?? []))
 const findings = computed(() => diagnosis.value?.findings ?? diagnosis.value?.checks ?? [])
 const version = computed(() => overview.value?.hdm_version ?? '—')
 const osName = computed(() => system.value?.pretty_name ?? system.value?.prettyName ?? system.value?.id ?? '系统信息待读取')
 const architecture = computed(() => system.value?.architecture ?? '—')
+const cpuHistory = computed(() => resourceHistory.value.slice(-36))
+const network = computed(() => resources.value?.network ?? {})
+const rootDisk = computed(() => resources.value?.disk?.root ?? overview.value?.resources?.disk ?? {})
+const dataDisk = computed(() => resources.value?.disk?.data ?? {})
 function formatBytes(value: unknown) {
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GiB'
   if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(0) + ' MiB'
   return bytes + ' B'
+}
+function formatRate(value: unknown) {
+  const bytes = Number(value)
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + ' MiB/s'
+  if (bytes >= 1024) return (bytes / 1024).toFixed(0) + ' KiB/s'
+  return bytes.toFixed(0) + ' B/s'
 }
 function formatPercent(value: unknown) {
   const number = Number(value)
@@ -66,23 +80,53 @@ async function api(path: string): Promise<Json | Json[]> {
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? `API 请求失败：${response.status}`)
   return response.json()
 }
+async function refreshResources() {
+  if (!connected.value || !token.value.trim()) return
+  try {
+    const snapshot = await api('/api/v1/system/resources') as Json
+    liveResources.value = snapshot
+    const value = Number(snapshot.cpu?.usage_percent)
+    if (Number.isFinite(value)) resourceHistory.value = [...resourceHistory.value, value].slice(-36)
+  } catch (e) {
+    if (e instanceof Error && e.message.includes('认证失败')) {
+      connected.value = false
+      stopResourcePolling()
+      error.value = e.message
+    }
+  }
+}
+function startResourcePolling() {
+  stopResourcePolling()
+  void refreshResources()
+  resourceTimer = setInterval(() => { void refreshResources() }, 3000)
+}
+function stopResourcePolling() {
+  if (resourceTimer) clearInterval(resourceTimer)
+  resourceTimer = undefined
+}
+onBeforeUnmount(stopResourcePolling)
+
 async function loadData() {
   if (!token.value.trim()) { error.value = '请输入 HDM Web 访问令牌。'; return }
   loading.value = true
   error.value = ''
   try {
-    const [status, findingsResult, stages] = await Promise.all([
+    const [status, findingsResult, stages, resourcesResult] = await Promise.all([
       api('/api/v1/system/overview'),
       api('/api/v1/system/diagnosis'),
       api('/api/v1/system/desktop-chain'),
+      api('/api/v1/system/resources'),
     ])
     overview.value = status as Json
     diagnosis.value = findingsResult as Json
     chain.value = stages as Json | Json[]
+    liveResources.value = resourcesResult as Json
     connected.value = true
+    startResourcePolling()
     lastUpdated.value = new Date().toLocaleString()
   } catch (e) {
     connected.value = false
+    stopResourcePolling()
     error.value = e instanceof Error ? e.message : '无法连接 HDM API'
   } finally {
     loading.value = false
@@ -120,12 +164,17 @@ function selectPage(id: Page) {
           <template v-if="page === 'overview'">
             <div class="summary-grid">
               <article class="summary-card"><div class="card-top"><span>操作系统</span><span class="card-symbol">◈</span></div><strong class="summary-value os-value">{{ osName }}</strong><small>{{ architecture }} · HDM v{{ version }}</small></article>
-              <article class="summary-card"><div class="card-top"><span>CPU 负载（1 分钟）</span><span class="card-symbol">⌁</span></div><strong class="summary-value">{{ resources.cpu?.load_1m ?? '—' }}</strong><small>{{ resources.cpu?.logical_cores ?? '—' }} 个逻辑核心 · Load Average</small></article>
+              <article class="summary-card"><div class="card-top"><span>CPU 实时使用率</span><span class="card-symbol">⌁</span></div><strong class="summary-value">{{ formatPercent(resources.cpu?.usage_percent) }}</strong><small>{{ resources.cpu?.logical_cores ?? '—' }} 个逻辑核心 · 1 分钟负载 {{ resources.cpu?.load_1m ?? '—' }}</small></article>
               <article class="summary-card"><div class="card-top"><span>内存使用</span><span class="card-symbol">▥</span></div><strong class="summary-value">{{ formatPercent(resources.memory?.usage_percent) }}</strong><small>{{ formatBytes(resources.memory?.used_bytes) }} / {{ formatBytes(resources.memory?.total_bytes) }}</small></article>
-              <article class="summary-card"><div class="card-top"><span>系统盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(resources.disk?.usage_percent) }}</strong><small>{{ formatBytes(resources.disk?.free_bytes) }} 可用 · 根分区</small></article>
+              <article class="summary-card"><div class="card-top"><span>系统盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(rootDisk.usage_percent) }}</strong><small>{{ formatBytes(rootDisk.free_bytes) }} 可用 · 根分区</small></article>
               <article class="summary-card"><div class="card-top"><span>图形会话</span><span class="card-symbol">▣</span></div><strong class="summary-value">{{ sessions.length ? sessions.length + ' 个' : '未检测到' }}</strong><small>{{ display.gdm3_service === 'active' ? 'GDM3 运行中' : '登录管理器状态待核实' }}</small></article>
+              <article class="summary-card"><div class="card-top"><span>数据盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(dataDisk.usage_percent) }}</strong><small>{{ formatBytes(dataDisk.free_bytes) }} 可用 · /data</small></article>
+              <article class="summary-card"><div class="card-top"><span>网络接收</span><span class="card-symbol">↓</span></div><strong class="summary-value">{{ formatRate(network.rx_bytes_per_second) }}</strong><small>{{ network.interfaces ?? '—' }} 个网络接口</small></article>
+              <article class="summary-card"><div class="card-top"><span>网络发送</span><span class="card-symbol">↑</span></div><strong class="summary-value">{{ formatRate(network.tx_bytes_per_second) }}</strong><small>{{ resources.process_count ?? '—' }} 个系统进程</small></article>
               <article class="summary-card"><div class="card-top"><span>远程访问</span><span class="card-symbol">⌘</span></div><strong class="summary-value">{{ statusLabel(rustdesk.service) }}</strong><small>RustDesk 服务 · 外部连接未实测</small></article>
             </div>
+
+            <section class="panel resource-panel"><div class="panel-heading"><div><h3>CPU 实时趋势</h3><p>每 3 秒采样 · 最近 {{ cpuHistory.length }} 个采样点</p></div><span class="section-tag">LIVE</span></div><div class="cpu-sparkline"><span v-for="(sample, index) in cpuHistory" :key="index" :title="sample.toFixed(1) + '%'" :style="{ height: Math.max(4, sample) + '%' }"></span><div v-if="!cpuHistory.length" class="empty-state">等待第一个采样点…</div></div><div class="resource-foot"><span>CPU {{ formatPercent(resources.cpu?.usage_percent) }}</span><span>内存 {{ formatPercent(resources.memory?.usage_percent) }}</span><span>运行 {{ Math.floor(Number(resources.uptime_seconds ?? 0) / 3600) }} 小时</span></div></section>
 
             <div class="section-row"><div><h2>系统状态</h2><p>数据来自现有 HDM 只读诊断接口</p></div><span class="section-tag">READ ONLY</span></div>
             <div class="two-column">
