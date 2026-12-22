@@ -107,3 +107,10 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 **安全原则**：软件包安装不等于服务运行；登录界面可显示不等于用户已登录；RustDesk 服务运行也不等于远端已验证。停止登录管理器、重启 RustDesk 或改动虚拟显示前，请保留独立 SSH / 云控制台及必要的快照。
 
 [安装文档](docs/installation.md) · [七节点链路说明](docs/desktop-chain.md) · [菜单指南](docs/menu-guide.md) · [诊断与限制](docs/testing-and-limitations.md) · [Issues](https://github.com/nljie1103/headless-desktop-manager/issues) · [许可证](LICENSE)
+
+## Web Console（开发中）
+
+HDM 正在增加浏览器管理控制台，保留现有 sudo hdm 作为 SSH 救援与高级维护入口。
+当前 Web 阶段仅提供经过认证的只读状态、诊断和桌面依赖链；尚未开放安装、
+卸载、服务控制或其他系统写操作。架构和开发方式见
+[Web Console 架构说明](docs/web-console-architecture.md)。

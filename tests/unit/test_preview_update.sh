@@ -8,6 +8,10 @@ export HDM_ETC="$TMP/etc" HDM_STATE="$TMP/state" HDM_CACHE="$TMP/cache" HDM_LOG_
 export HDM_UPDATE_BASE="$TMP/install"
 mkdir -p "$TMP/source" "$TMP/install/releases" "$TMP/log"
 cp -a "$ROOT/." "$TMP/source/"
+# A release archive contains source files, never local Git internals or developer
+# environments. Keep this fixture deterministic after Web dependencies are installed.
+rm -rf "$TMP/source/.git" "$TMP/source/web/backend/.venv" \
+  "$TMP/source/web/frontend/node_modules" "$TMP/source/web/frontend/dist"
 LOCAL_VERSION=$(cat "$ROOT/VERSION")
 IFS=. read -r major minor patch <<< "$LOCAL_VERSION"
 NEXT_VERSION="$major.$minor.$((patch+1))"

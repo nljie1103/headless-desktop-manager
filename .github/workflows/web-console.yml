@@ -1,0 +1,41 @@
+name: HDM Web Console
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'docs/web-console-architecture.md'
+      - '.github/workflows/web-console.yml'
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'docs/web-console-architecture.md'
+      - '.github/workflows/web-console.yml'
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Shell syntax and lint for local adapter
+        run: bash -n web/backend/dev/hdm && shellcheck --severity=error web/backend/dev/hdm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+      - name: Install backend dependencies
+        run: python -m pip install -r web/backend/requirements.txt
+      - name: Backend contract and security tests
+        working-directory: web/backend
+        run: python -m unittest discover -s tests -v
+      - name: Frontend install
+        working-directory: web/frontend
+        run: npm ci
+      - name: Frontend typecheck and production build
+        working-directory: web/frontend
+        run: npm run build

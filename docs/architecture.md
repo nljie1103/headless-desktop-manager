@@ -27,3 +27,11 @@
 DRM/KMS 是内核显示层；Xorg 实现 X11；LightDM/GDM3 是登录管理器；XFCE/MATE/GNOME 是桌面。绿色只说明对应**本地检查条件**满足；未登录的 Greeter 不等于用户会话，RustDesk 服务运行也不证明远程控制、锁屏或冷启动恢复已实测成功。
 
 [菜单指南](menu-guide.md) · [开发指南](development.md) · [测试限制](testing-and-limitations.md)
+
+## Web Console (v0.1 foundation)
+
+The browser interface is being introduced under web/ without replacing the CLI.
+See [Web Console architecture](web-console-architecture.md). The first milestone
+is read-only: FastAPI runs unprivileged, authenticates machine-information
+requests, and calls only the existing fixed read-only HDM JSON CLI options.
+There are no system-mutation or arbitrary-command API routes yet.

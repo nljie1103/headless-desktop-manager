@@ -7,6 +7,7 @@ import pathlib
 import platform
 from datetime import datetime, timezone
 import stat
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -136,6 +137,65 @@ def rollback_marker_state(base: str | pathlib.Path) -> bool | None:
         return None
 
 
+def resource_summary():
+    """Best-effort, read-only host resource snapshot; never runs external commands."""
+    memory_values = {}
+    try:
+        for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0].rstrip(":") in {"MemTotal", "MemAvailable"}:
+                memory_values[fields[0].rstrip(":")] = int(fields[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    total = memory_values.get("MemTotal")
+    available = memory_values.get("MemAvailable")
+    memory = None
+    if total and available is not None and total > 0:
+        used = max(0, total - available)
+        memory = {
+            "total_bytes": total,
+            "available_bytes": available,
+            "used_bytes": used,
+            "usage_percent": round(used * 100 / total, 1),
+        }
+
+    disk = None
+    try:
+        usage = shutil.disk_usage("/")
+        disk = {
+            "mount": "/",
+            "total_bytes": usage.total,
+            "used_bytes": usage.used,
+            "free_bytes": usage.free,
+            "usage_percent": round(usage.used * 100 / usage.total, 1) if usage.total else None,
+        }
+    except OSError:
+        pass
+
+    try:
+        load = os.getloadavg()
+        load_values = [round(float(value), 2) for value in load]
+    except (AttributeError, OSError):
+        load_values = None
+
+    try:
+        uptime = float(pathlib.Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        uptime = None
+
+    return {
+        "cpu": {
+            "logical_cores": os.cpu_count(),
+            "load_1m": load_values[0] if load_values else None,
+            "load_5m": load_values[1] if load_values else None,
+            "load_15m": load_values[2] if load_values else None,
+        },
+        "memory": memory,
+        "disk": disk,
+        "uptime_seconds": int(uptime) if uptime is not None else None,
+    }
+
+
 def collect():
     try:
         version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
@@ -161,6 +221,7 @@ def collect():
         'schema': 1,
         'hdm_version': version,
         'system': {**os_release(), 'architecture': platform.machine()},
+        'resources': resource_summary(),
         'packages': pkgs,
         'display': {
             'hdm_dummy_config_present': vdisplay,

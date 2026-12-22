@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-TMP=$(mktemp -d)
+TMP=$(mktemp -d /tmp/hdm-menu-safety.XXXXXX)
 trap 'rm -rf -- "$TMP"' EXIT
 export HDM_TEST_MODE=1 HDM_LOG_DIR="$TMP/log" HDM_ETC="$TMP/etc" HDM_STATE="$TMP/state" HDM_CACHE="$TMP/cache"
 mkdir -p "$HDM_LOG_DIR" "$TMP/bin"

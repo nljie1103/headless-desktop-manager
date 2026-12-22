@@ -97,3 +97,11 @@ Experimental non-systemd X11 sessions: see [container mode](docs/container-mode.
 ## RustDesk Server OSS
 
 Menu 7 → 1 deploys the official Docker-based OSS ID/relay server independently of the desktop and client, with optional detected IPv4, independent ID/relay ports (defaults 21116/21117), automatic Docker setup on supported systems and immediate client connection details. See [server setup](docs/rustdesk-server.md).
+
+## Web Console (in development)
+
+HDM is adding a browser-based management console while retaining sudo hdm as
+its SSH recovery and advanced-maintenance interface. The current Web milestone
+is read-only and authenticated: system status, diagnosis, and desktop dependency
+chain. Install, removal, service-control, and other system write operations are
+not exposed yet. See the [Web Console architecture](docs/web-console-architecture.md).

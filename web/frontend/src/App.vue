@@ -1,0 +1,155 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+type Json = Record<string, any>
+type Page = 'overview' | 'desktop' | 'rustdesk' | 'diagnosis' | 'tasks'
+
+const page = ref<Page>('overview')
+const token = ref('')
+const connected = ref(false)
+const loading = ref(false)
+const error = ref('')
+const overview = ref<Json | null>(null)
+const diagnosis = ref<Json | null>(null)
+const chain = ref<Json | Json[] | null>(null)
+const lastUpdated = ref('')
+
+const nav = [
+  { id: 'overview', label: '总览', icon: '◫', group: '工作台' },
+  { id: 'desktop', label: '桌面与显示', icon: '▣', group: '系统管理' },
+  { id: 'rustdesk', label: '远程访问', icon: '⌁', group: '系统管理' },
+  { id: 'diagnosis', label: '诊断中心', icon: '⌕', group: '维护' },
+  { id: 'tasks', label: '任务中心', icon: '≡', group: '维护' },
+] as const
+
+const system = computed(() => overview.value?.system ?? {})
+const display = computed(() => overview.value?.display ?? {})
+const rustdesk = computed(() => overview.value?.rustdesk ?? {})
+const resources = computed(() => overview.value?.resources ?? {})
+const sessions = computed(() => overview.value?.sessions ?? [])
+const chainNodes = computed(() => Array.isArray(chain.value) ? chain.value : ((chain.value as Json | null)?.nodes ?? (chain.value as Json | null)?.stages ?? []))
+const findings = computed(() => diagnosis.value?.findings ?? diagnosis.value?.checks ?? [])
+const version = computed(() => overview.value?.hdm_version ?? '—')
+const osName = computed(() => system.value?.pretty_name ?? system.value?.prettyName ?? system.value?.id ?? '系统信息待读取')
+const architecture = computed(() => system.value?.architecture ?? '—')
+function formatBytes(value: unknown) {
+  const bytes = Number(value)
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GiB'
+  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(0) + ' MiB'
+  return bytes + ' B'
+}
+function formatPercent(value: unknown) {
+  const number = Number(value)
+  return Number.isFinite(number) ? number.toFixed(1) + '%' : '—'
+}
+const activePage = computed(() => nav.find(item => item.id === page.value)?.label ?? '总览')
+
+function statusLabel(value: unknown) {
+  if (value === true || value === 'active' || value === 'ok') return '正常'
+  if (value === false || value === 'inactive' || value === 'failed' || value === 'bad') return '异常'
+  if (value === 'not_tested' || value === 'manual') return '未实测'
+  if (value === 'unknown') return '待核实'
+  if (value === 'warning') return '需关注'
+  if (value === 'action') return '需处理'
+  return value ? String(value) : '未知'
+}
+function statusClass(value: unknown) {
+  if (value === true || value === 'active' || value === 'ok') return 'good'
+  if (value === false || value === 'inactive' || value === 'failed' || value === 'bad') return 'bad'
+  if (value === 'warning' || value === 'action' || value === 'manual') return 'warning'
+  return 'muted'
+}
+async function api(path: string): Promise<Json | Json[]> {
+  const response = await fetch(path, { headers: { Authorization: `Bearer ${token.value}` } })
+  if (response.status === 401) throw new Error('认证失败，请检查访问令牌。')
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? `API 请求失败：${response.status}`)
+  return response.json()
+}
+async function loadData() {
+  if (!token.value.trim()) { error.value = '请输入 HDM Web 访问令牌。'; return }
+  loading.value = true
+  error.value = ''
+  try {
+    const [status, findingsResult, stages] = await Promise.all([
+      api('/api/v1/system/overview'),
+      api('/api/v1/system/diagnosis'),
+      api('/api/v1/system/desktop-chain'),
+    ])
+    overview.value = status as Json
+    diagnosis.value = findingsResult as Json
+    chain.value = stages as Json | Json[]
+    connected.value = true
+    lastUpdated.value = new Date().toLocaleString()
+  } catch (e) {
+    connected.value = false
+    error.value = e instanceof Error ? e.message : '无法连接 HDM API'
+  } finally {
+    loading.value = false
+  }
+}
+function selectPage(id: Page) {
+  page.value = id
+  if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
+}
+</script>
+
+<template>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">H</div><div><strong>HDM</strong><span>CONTROL CENTER</span></div></div>
+      <div class="server-switch"><div class="server-dot" :class="{ online: connected }"></div><div class="server-meta"><b>当前主机</b><small>{{ connected ? osName : '尚未连接' }}</small></div><span class="chevron">⌄</span></div>
+      <template v-for="group in ['工作台', '系统管理', '维护']" :key="group">
+        <div class="nav-label">{{ group }}</div>
+        <button v-for="item in nav.filter(n => n.group === group)" :key="item.id" class="nav-item" :class="{ active: page === item.id }" @click="selectPage(item.id as Page)">
+          <span class="nav-icon">{{ item.icon }}</span><span>{{ item.label }}</span><span v-if="item.id === 'tasks'" class="nav-soon">即将推出</span>
+        </button>
+      </template>
+      <div class="sidebar-bottom"><div class="version-line"><span>HDM Web</span><span>0.1.0</span></div><div class="version-line"><span>HDM Engine</span><span>v{{ version }}</span></div><div class="side-foot">Linux Desktop Operations</div></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><div class="avatar">HD</div></div></header>
+      <section class="content">
+        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
+
+        <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>连接到 HDM 主机</h2><p>输入在服务器上安全配置的 Web API 访问令牌。令牌仅保存在当前页面内存中。</p></div><div class="connect-form"><el-input v-model="token" type="password" show-password placeholder="HDM Web access token" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">连接主机</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
+
+        <template v-else>
+          <div v-if="error" class="error-banner">{{ error }}</div>
+          <template v-if="page === 'overview'">
+            <div class="summary-grid">
+              <article class="summary-card"><div class="card-top"><span>操作系统</span><span class="card-symbol">◈</span></div><strong class="summary-value os-value">{{ osName }}</strong><small>{{ architecture }} · HDM v{{ version }}</small></article>
+              <article class="summary-card"><div class="card-top"><span>CPU 负载（1 分钟）</span><span class="card-symbol">⌁</span></div><strong class="summary-value">{{ resources.cpu?.load_1m ?? '—' }}</strong><small>{{ resources.cpu?.logical_cores ?? '—' }} 个逻辑核心 · Load Average</small></article>
+              <article class="summary-card"><div class="card-top"><span>内存使用</span><span class="card-symbol">▥</span></div><strong class="summary-value">{{ formatPercent(resources.memory?.usage_percent) }}</strong><small>{{ formatBytes(resources.memory?.used_bytes) }} / {{ formatBytes(resources.memory?.total_bytes) }}</small></article>
+              <article class="summary-card"><div class="card-top"><span>系统盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(resources.disk?.usage_percent) }}</strong><small>{{ formatBytes(resources.disk?.free_bytes) }} 可用 · 根分区</small></article>
+              <article class="summary-card"><div class="card-top"><span>图形会话</span><span class="card-symbol">▣</span></div><strong class="summary-value">{{ sessions.length ? sessions.length + ' 个' : '未检测到' }}</strong><small>{{ display.gdm3_service === 'active' ? 'GDM3 运行中' : '登录管理器状态待核实' }}</small></article>
+              <article class="summary-card"><div class="card-top"><span>远程访问</span><span class="card-symbol">⌘</span></div><strong class="summary-value">{{ statusLabel(rustdesk.service) }}</strong><small>RustDesk 服务 · 外部连接未实测</small></article>
+            </div>
+
+            <div class="section-row"><div><h2>系统状态</h2><p>数据来自现有 HDM 只读诊断接口</p></div><span class="section-tag">READ ONLY</span></div>
+            <div class="two-column">
+              <section class="panel"><div class="panel-heading"><div><h3>桌面依赖链</h3><p>从显示输出到远程设备 ID</p></div><span class="panel-link">7 STAGES</span></div><div class="chain-list">
+                <div v-for="(node, index) in chainNodes" :key="index" class="chain-row"><span class="chain-index">{{ String(index + 1).padStart(2, '0') }}</span><span class="chain-name">{{ node.name ?? node.label ?? node.title ?? '依赖节点' }} <small class="chain-value">{{ node.value ?? node.detail ?? '' }}</small></span><span class="status-pill" :class="statusClass(node.state ?? node.status ?? node.level)">{{ statusLabel(node.state ?? node.status ?? node.level) }}</span></div>
+                <div v-if="!chainNodes.length" class="empty-state">当前接口没有返回节点明细。</div>
+              </div></section>
+              <section class="panel"><div class="panel-heading"><div><h3>诊断摘要</h3><p>优先关注需要处理的项目</p></div><button class="text-button" @click="selectPage('diagnosis')">查看全部 →</button></div><div class="finding-list">
+                <div v-for="(item, index) in findings.slice(0, 5)" :key="index" class="finding-row"><span class="finding-dot" :class="item.level"></span><div><b>{{ item.title ?? item.name ?? item.code }}</b><small>{{ item.detail ?? item.message ?? '' }}</small></div></div>
+                <div v-if="!findings.length" class="empty-state">暂无诊断条目。</div>
+              </div></section>
+            </div>
+          </template>
+
+          <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor，只读展示</p></div></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
+
+          <template v-else-if="page === 'desktop'"><section class="panel full-panel"><div class="panel-heading"><div><h3>桌面与显示状态</h3><p>当前阶段仅开放状态读取，系统变更功能尚未开放</p></div><span class="section-tag">READ ONLY</span></div><div class="detail-grid"><div><small>GDM3</small><b>{{ statusLabel(display.gdm3_service) }}</b></div><div><small>LightDM</small><b>{{ statusLabel(display.lightdm_service) }}</b></div><div><small>Xorg 进程</small><b>{{ statusLabel(display.xorg_running) }}</b></div><div><small>X11 Socket</small><b>{{ statusLabel(display.x11_socket_present) }}</b></div><div><small>活动图形会话</small><b>{{ sessions.length }}</b></div><div><small>Dummy 配置</small><b>{{ statusLabel(display.hdm_dummy_config_present) }}</b></div></div></section></template>
+
+          <template v-else-if="page === 'rustdesk'"><section class="panel full-panel"><div class="panel-heading"><div><h3>RustDesk 客户端</h3><p>服务运行状态不等于外部远程连接成功</p></div></div><div class="detail-grid"><div><small>服务状态</small><b>{{ statusLabel(rustdesk.service) }}</b></div><div><small>外部连接</small><b>未实测</b></div><div><small>认证状态</small><b>未实测</b></div><div><small>HDM 版本</small><b>v{{ version }}</b></div></div></section></template>
+
+          <template v-else><section class="panel full-panel"><div class="panel-heading"><div><h3>任务中心</h3><p>后台任务与实时日志将在后续里程碑加入</p></div><span class="section-tag">PLANNED</span></div><div class="empty-large"><span>≡</span><b>任务中心正在建设中</b><p>后续支持后台安装、进度推送、日志留存、失败恢复和任务互斥。</p></div></section></template>
+        </template>
+        <footer class="footer">HDM · Headless Desktop Manager <span>安全优先 · 本地优先 · 可恢复</span></footer>
+      </section>
+    </main>
+  </div>
+</template>

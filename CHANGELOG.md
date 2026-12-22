@@ -2,6 +2,14 @@
 
 > 详细历史仍保留在既有 [Releases](https://github.com/nljie1103/headless-desktop-manager/releases) 和 Git 提交历史中。主分支这里只记录当前架构与关键升级节点，不保留大量已被替代的旧版菜单路径。
 
+## Unreleased — Web Console 基础架构
+
+- 新增 Vue 3 + TypeScript 浏览器控制台基础界面，包含主机总览、桌面与显示、RustDesk、诊断和任务中心导航；当前任务中心明确标记为规划中。
+- 新增 FastAPI 只读 API，复用现有 HDM 状态、诊断和七节点依赖链 JSON，不通过菜单编号调用 Shell。
+- Web API 强制非 root 运行、私有 Bearer Token、只读命令白名单、超时和输出上限；不提供任意命令或系统写操作接口。
+- 现有状态 JSON 增加 CPU Load Average、内存、根分区和系统运行时间快照；不将 Load Average 误称为 CPU 使用率。
+- 增加 Web API 安全契约测试、前端类型检查与生产构建 CI。Web 尚未集成安装器、systemd 服务、反向代理或特权操作代理。
+
 ## v5.5.0 — 独立设置 RustDesk 中继端口（2026-12-07）
 
 - 服务端部署只需填写 IP/域名、ID 端口及中继端口，默认 21116 和 21117，三项均可回车采用可用默认值；无额外部署确认或 WebSocket 选项。

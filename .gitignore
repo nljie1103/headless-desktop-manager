@@ -7,3 +7,10 @@ __pycache__/
 *.rpm
 .env
 .DS_Store
+
+# HDM Web development environments and generated assets
+web/backend/.venv/
+web/frontend/node_modules/
+web/frontend/dist/
+
+*.tsbuildinfo
