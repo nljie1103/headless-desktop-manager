@@ -19,7 +19,7 @@ jobs:
       - name: Install ShellCheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Shell syntax and lint for local adapter
-        run: bash -n web/backend/dev/hdm web/install-console-service.sh web/uninstall-console-service.sh web/install-updater-agent.sh && shellcheck --severity=error web/backend/dev/hdm web/install-console-service.sh web/uninstall-console-service.sh web/install-updater-agent.sh
+        run: bash -n web/backend/dev/hdm web/install-console-service.sh web/uninstall-console-service.sh web/install-updater-agent.sh web/install-system-agent.sh && shellcheck --severity=error web/backend/dev/hdm web/install-console-service.sh web/uninstall-console-service.sh web/install-updater-agent.sh web/install-system-agent.sh
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'

@@ -375,6 +375,48 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
 
 
+    def test_software_package_plan_requires_auth_and_uses_typed_operation(self):
+        from unittest.mock import patch
+        self.assertEqual(self.client.post("/api/v1/software/plan", json={"action": "install", "package": "firefox"}).status_code, 401)
+        payload = {"action": "install", "package": "firefox", "already_installed": False, "plan_hash": "f" * 64, "changes": {"install": ["firefox"], "remove": []}}
+        with patch("hdm_web.main.system_actions.plan", return_value=payload) as plan:
+            response = self.client.post("/api/v1/software/plan", headers=self.headers, json={"action": "install", "package": "firefox"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), payload)
+        plan.assert_called_once_with("install", "firefox")
+
+    def test_software_package_plan_rejects_extra_fields_and_invalid_names(self):
+        self.assertEqual(self.client.post("/api/v1/software/plan", headers=self.headers, json={"action": "install", "package": "firefox", "command": "id"}).status_code, 422)
+        from hdm_web.system_actions import SystemActionError
+        from unittest.mock import patch
+        with patch("hdm_web.main.system_actions.plan", side_effect=SystemActionError("invalid package", 422)):
+            response = self.client.post("/api/v1/software/plan", headers=self.headers, json={"action": "install", "package": "bad"})
+        self.assertEqual(response.status_code, 422)
+
+    def test_software_action_requires_explicit_confirmation_and_authentication(self):
+        self.assertEqual(self.client.post("/api/v1/software/action", json={"action": "install", "package": "firefox", "confirm": True, "plan_hash": "f" * 64}).status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/software/action", headers=self.headers, json={"action": "install", "package": "firefox", "confirm": False, "plan_hash": "f" * 64}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/software/action", headers=self.headers, json={"action": "install", "package": "firefox", "confirm": True}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/software/action", headers=self.headers, json={"action": "install", "package": "firefox", "confirm": True, "plan_hash": "f" * 64, "command": "id"}).status_code, 422)
+
+    def test_software_action_starts_only_the_confirmed_fixed_operation(self):
+        from unittest.mock import patch
+        payload = {"task_id": "a" * 32, "status": "running", "action": "install", "package": "firefox"}
+        with patch("hdm_web.main.system_actions.start", return_value=payload) as start:
+            response = self.client.post("/api/v1/software/action", headers=self.headers, json={"action": "install", "package": "firefox", "confirm": True, "plan_hash": "f" * 64})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), payload)
+        start.assert_called_once_with("install", "firefox", "f" * 64)
+
+    def test_software_task_status_requires_auth_and_returns_task(self):
+        from unittest.mock import patch
+        self.assertEqual(self.client.get("/api/v1/software/task").status_code, 401)
+        payload = {"status": "success", "package": "firefox", "log_tail": "done"}
+        with patch("hdm_web.main.system_actions.status", return_value=payload):
+            response = self.client.get("/api/v1/software/task", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), payload)
+
     def test_update_metadata_requires_bearer_and_returns_stable_release(self):
         from unittest.mock import patch
         self.assertEqual(self.client.get("/api/v1/update").status_code, 401)

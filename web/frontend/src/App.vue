@@ -41,6 +41,14 @@ const diagnosis = ref<Json | null>(null)
 const software = ref<Json | null>(null)
 const softwareLoading = ref(false)
 const softwareError = ref('')
+const softwarePackageInput = ref('')
+const softwareActionLoading = ref(false)
+const softwareActionError = ref('')
+const softwarePlan = ref<Json | null>(null)
+const softwarePlanVisible = ref(false)
+const softwareTask = ref<Json | null>(null)
+const softwareTaskLoading = ref(false)
+let softwareTaskTimer: ReturnType<typeof setInterval> | undefined
 const updateInfo = ref<Json | null>(null)
 const updateTask = ref<Json | null>(null)
 const updateLoading = ref(false)
@@ -299,6 +307,7 @@ onBeforeUnmount(() => {
   clearDesktopAutoResize()
   stopResourcePolling()
   stopUpdatePolling()
+  stopSoftwareTaskPolling()
   disconnectDesktop()
   if (desktopStatsTimer) clearInterval(desktopStatsTimer)
 })
@@ -372,6 +381,7 @@ function resetSession() {
   connected.value = false
   stopResourcePolling()
   stopUpdatePolling()
+  stopSoftwareTaskPolling()
   clearDesktopSyncSnapshot()
   disconnectDesktop()
   loginUsername.value = ''
@@ -381,6 +391,10 @@ function resetSession() {
   overview.value = null
   diagnosis.value = null
   software.value = null
+  softwareTask.value = null
+  softwarePlan.value = null
+  softwarePlanVisible.value = false
+  softwareActionError.value = ''
   liveResources.value = null
   chain.value = null
   desktopInventory.value = null
@@ -860,6 +874,95 @@ async function loadSoftware() {
     softwareLoading.value = false
   }
 }
+
+function stopSoftwareTaskPolling() {
+  if (softwareTaskTimer) clearInterval(softwareTaskTimer)
+  softwareTaskTimer = undefined
+}
+
+function startSoftwareTaskPolling() {
+  if (softwareTaskTimer) return
+  softwareTaskTimer = setInterval(() => { void refreshSoftwareTask() }, 2000)
+}
+
+async function refreshSoftwareTask() {
+  if (!connected.value || softwareTaskLoading.value) return
+  softwareTaskLoading.value = true
+  softwareActionError.value = ''
+  try {
+    const previousUpdatedAt = softwareTask.value?.updated_at
+    softwareTask.value = await api('/api/v1/software/task') as Json
+    if (softwareTask.value.status === 'running') {
+      startSoftwareTaskPolling()
+    } else {
+      stopSoftwareTaskPolling()
+      if (softwareTask.value.status === 'success' && softwareTask.value.updated_at !== previousUpdatedAt) {
+        if (software.value) void loadSoftware()
+        if (desktopInventory.value) void loadDesktopInventory()
+        void loadData()
+      }
+    }
+  } catch (e) {
+    softwareActionError.value = e instanceof Error ? e.message : '读取软件任务失败。'
+  } finally {
+    softwareTaskLoading.value = false
+  }
+}
+
+async function requestSoftwareAction(action: 'install' | 'remove', packageName = softwarePackageInput.value) {
+  const target = packageName.trim()
+  if (!target || softwareActionLoading.value) return
+  softwareActionLoading.value = true
+  softwareActionError.value = ''
+  try {
+    softwarePlan.value = await api('/api/v1/software/plan', {
+      method: 'POST',
+      body: JSON.stringify({ action, package: target }),
+    }) as Json
+    softwarePlanVisible.value = true
+  } catch (e) {
+    softwareActionError.value = e instanceof Error ? e.message : '无法生成软件包操作预览。'
+  } finally {
+    softwareActionLoading.value = false
+  }
+}
+
+async function confirmSoftwareAction() {
+  const plan = softwarePlan.value
+  if (!plan || plan.already_installed || softwareActionLoading.value) return
+  softwareActionLoading.value = true
+  softwareActionError.value = ''
+  try {
+    softwareTask.value = await api('/api/v1/software/action', {
+      method: 'POST',
+      body: JSON.stringify({ action: plan.action, package: plan.package, confirm: true, plan_hash: plan.plan_hash }),
+    }) as Json
+    softwarePlanVisible.value = false
+    softwarePlan.value = null
+    softwarePackageInput.value = ''
+    page.value = 'tasks'
+    await loadTaskCenter()
+    if (softwareTask.value?.status === 'success') {
+      if (software.value) void loadSoftware()
+      if (desktopInventory.value) void loadDesktopInventory()
+    }
+    if (softwareTask.value?.status === 'running') startSoftwareTaskPolling()
+  } catch (e) {
+    softwareActionError.value = e instanceof Error ? e.message : '无法启动软件包操作。'
+  } finally {
+    softwareActionLoading.value = false
+  }
+}
+
+function cancelSoftwarePlan() {
+  if (softwareActionLoading.value) return
+  softwarePlanVisible.value = false
+  softwarePlan.value = null
+}
+
+async function loadTaskCenter() {
+  await Promise.all([refreshSoftwareTask(), refreshUpdateTask()])
+}
 async function loadUpdateInfo() {
   if (!connected.value) return
   updateLoading.value = true
@@ -974,6 +1077,7 @@ function selectPage(id: Page) {
   if (id === 'desktop') void loadDesktopStatus()
   if (id === 'desktop-env') void loadDesktopInventory()
   if (id === 'updates' && connected.value) { void loadUpdateInfo(); void refreshUpdateTask() }
+  if (id === 'tasks' && connected.value) void loadTaskCenter()
 }
 </script>
 
@@ -1003,7 +1107,7 @@ function selectPage(id: Page) {
       <template v-for="group in ['工作台', '系统管理', '维护']" :key="group">
         <div class="nav-label">{{ group }}</div>
         <button v-for="item in nav.filter(n => n.group === group)" :key="item.id" class="nav-item" :class="{ active: page === item.id }" :title="item.label" :aria-label="item.label" :aria-current="page === item.id ? 'page' : undefined" @click="selectPage(item.id as Page)">
-          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navPaths[item.id]"/></svg></span><span>{{ item.label }}</span><span v-if="item.id === 'tasks'" class="nav-soon">即将推出</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navPaths[item.id]"/></svg></span><span>{{ item.label }}</span><span v-if="item.id === 'tasks' && softwareTask?.status === 'running'" class="nav-soon">运行中</span>
         </button>
       </template>
       <div class="sidebar-bottom"><div class="version-line"><span>HDM Web</span><span>0.1.0</span></div><div class="version-line"><span>HDM Engine</span><span>v{{ version }}</span></div><div class="side-foot">Linux Desktop Operations</div></div>
@@ -1012,7 +1116,7 @@ function selectPage(id: Page) {
     <main class="main">
       <header class="topbar"><div class="topbar-leading"><button type="button" class="icon-button sidebar-toggle" :aria-expanded="!sidebarCollapsed" aria-controls="hdm-sidebar" :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" @click="toggleSidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div></div><div class="top-actions"><button type="button" class="icon-button theme-button" :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" @click="toggleTheme"><span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span></button><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><span class="account-name">{{ authenticatedUsername }}</span><button class="avatar logout-avatar" title="退出登录" @click="logout">退出</button></div></header>
       <section class="content">
-        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
+        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : page === 'software' ? '浏览已安装软件，并安全安装或卸载 Debian 软件包。' : page === 'tasks' ? '跟踪后台系统操作、在线更新和执行日志。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
           <div v-if="error" class="error-banner">{{ error }}</div>
           <template v-if="page === 'overview'">
@@ -1084,9 +1188,7 @@ function selectPage(id: Page) {
                 <p>已安装软件包、可用会话入口、活动图形会话和登录管理器分别检测，不会将其中一种状态误判为另一种。</p>
                 <p>{{ desktopInventory.capabilities.reason }}</p>
                 <div class="desktop-capability-actions">
-                  <el-button disabled>安装桌面环境</el-button>
-                  <el-button disabled>切换桌面 / Xorg / Wayland</el-button>
-                  <el-button disabled>卸载桌面环境</el-button>
+                  <el-button @click="selectPage('software')">打开软件中心</el-button>
                 </div>
               </div>
             </section>
@@ -1199,14 +1301,19 @@ function selectPage(id: Page) {
           <template v-else-if="page === 'software'">
             <section class="panel full-panel software-panel">
               <div class="panel-heading">
-                <div><h3>已安装软件</h3><p>扫描系统包管理器与桌面应用入口；当前仅提供只读清单</p></div>
-                <span class="section-tag">READ ONLY</span>
+                <div><h3>软件中心</h3><p>浏览已安装桌面应用和软件包；支持 APT 安装、卸载及变更预览</p></div>
+                <span class="section-tag">APT MANAGED</span>
               </div>
+              <div v-if="softwareActionError" class="error-banner">{{ softwareActionError }}</div>
               <div class="software-summary">
-                <div><b>{{ software?.application_count ?? '—' }}</b><small>桌面应用</small></div>
+                <div><b>{{ software?.application_count ?? '—' }}</b><small>桌面应用入口</small></div>
                 <div><b>{{ software?.package_count ?? '—' }}</b><small>已安装软件包</small></div>
                 <el-button :loading="softwareLoading" @click="loadSoftware">重新扫描</el-button>
               </div>
+              <form class="software-install-form" @submit.prevent="requestSoftwareAction('install')">
+                <el-input v-model="softwarePackageInput" placeholder="输入 Debian 软件包名称，例如 firefox、htop" :disabled="softwareActionLoading || softwareTask?.status === 'running'" />
+                <el-button type="primary" native-type="submit" :loading="softwareActionLoading" :disabled="!softwarePackageInput.trim() || softwareTask?.status === 'running'">安装软件包</el-button>
+              </form>
               <div class="software-toolbar">
                 <div class="software-tabs">
                   <button :class="{ selected: softwareView === 'apps' }" @click="softwareView = 'apps'">桌面应用</button>
@@ -1227,12 +1334,12 @@ function selectPage(id: Page) {
               </template>
               <template v-else>
                 <div class="package-list">
-                  <div class="package-row package-header"><span>软件包</span><span>已安装版本</span></div>
-                  <div v-for="item in filteredPackages" :key="item.name" class="package-row"><span>{{ item.name }}</span><code>{{ item.version }}</code></div>
+                  <div class="package-row package-header"><span>软件包</span><span>已安装版本</span><span>操作</span></div>
+                  <div v-for="item in filteredPackages" :key="item.name" class="package-row"><span>{{ item.name }}</span><code>{{ item.version }}</code><button class="package-remove-button" :disabled="softwareActionLoading || softwareTask?.status === 'running'" @click="requestSoftwareAction('remove', item.name)">卸载</button></div>
                   <div v-if="!filteredPackages.length" class="empty-state">没有匹配的软件包。</div>
                 </div>
               </template>
-              <div class="software-note">当前不会执行启动、安装、更新或卸载操作。后续操作将通过受限权限代理完成，并提供任务记录与风险确认。</div>
+              <div class="software-note">安装和卸载通过受限系统代理执行。每次操作先显示 APT 变更预览，阻止隐式移除其他软件包；卸载不会执行 purge 或 autoremove。桌面应用启动和软件源管理将在后续阶段接入。</div>
             </section>
           </template>
 
@@ -1279,7 +1386,40 @@ function selectPage(id: Page) {
             </section>
           </template>
 
-          <template v-else-if="page === 'tasks'"><section class="panel full-panel"><div class="panel-heading"><div><h3>任务中心</h3><p>后台任务与实时日志将在后续里程碑加入</p></div><span class="section-tag">PLANNED</span></div><div class="empty-large"><span>≡</span><b>任务中心正在建设中</b><p>后续支持后台安装、进度推送、日志留存、失败恢复和任务互斥。</p></div></section></template>
+          <template v-else-if="page === 'tasks'">
+            <section class="panel full-panel task-center-panel">
+              <div class="panel-heading"><div><h3>后台任务</h3><p>自动刷新任务状态；安装和卸载任务独立于 Web 请求运行。</p></div><el-button :loading="softwareTaskLoading" @click="loadTaskCenter">刷新任务</el-button></div>
+              <div v-if="softwareActionError" class="error-banner">{{ softwareActionError }}</div>
+              <article class="task-card">
+                <div class="task-card-heading"><div><b>软件包管理</b><small>{{ softwareTask?.package ? softwareTask.package : '尚无软件包操作' }}</small></div><span class="status-pill" :class="softwareTask?.status === 'success' ? 'good' : softwareTask?.status === 'failed' ? 'bad' : softwareTask?.status === 'running' ? 'warning' : 'muted'">{{ softwareTask?.status === 'success' ? '已完成' : softwareTask?.status === 'failed' ? '失败' : softwareTask?.status === 'running' ? '正在执行' : '暂无任务' }}</span></div>
+                <p>{{ softwareTask?.message ?? '在软件中心安装或卸载软件包后，任务会显示在这里。' }}</p>
+                <div v-if="softwareTask?.task_id" class="task-meta"><span>{{ softwareTask.action === 'install' ? '安装' : '卸载' }} · {{ softwareTask.package }}</span><span>{{ softwareTask.updated_at ? new Date(softwareTask.updated_at * 1000).toLocaleString() : '' }}</span><span v-if="softwareTask.exit_code !== null && softwareTask.exit_code !== undefined">退出代码 {{ softwareTask.exit_code }}</span></div>
+                <div v-if="softwareTask?.status === 'running'" class="task-progress"><i></i><span>正在由系统软件包管理器处理，请勿关闭主机或中断 APT。</span></div>
+                <pre class="task-log">{{ softwareTask?.log_tail || '暂无任务日志。' }}</pre>
+              </article>
+              <article class="task-card">
+                <div class="task-card-heading"><div><b>HDM 在线更新</b><small>{{ updateTask?.current_version ? '当前 v' + updateTask.current_version : '版本更新任务' }}</small></div><span class="status-pill" :class="updateTask?.status === 'success' ? 'good' : updateTask?.status === 'failed' ? 'bad' : updateTask?.status === 'running' ? 'warning' : 'muted'">{{ updateTask?.status === 'success' ? '已完成' : updateTask?.status === 'failed' ? '失败' : updateTask?.status === 'running' ? '正在更新' : '暂无任务' }}</span></div>
+                <p>{{ updateTask?.message ?? '在线更新和回滚的执行状态会同步显示在这里。' }}</p>
+                <pre class="task-log">{{ updateTask?.log_tail || '暂无更新日志。' }}</pre>
+                <div class="task-card-actions"><button class="text-button" @click="selectPage('updates')">打开在线更新 →</button></div>
+              </article>
+            </section>
+          </template>
+        <div v-if="softwarePlanVisible && softwarePlan" class="software-confirm-overlay" role="presentation" @click.self="cancelSoftwarePlan">
+          <section class="software-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="software-confirm-title">
+            <div class="software-confirm-heading"><div><h2 id="software-confirm-title">{{ softwarePlan.action === 'install' ? '确认安装软件包' : '确认卸载软件包' }}</h2><p>请核对 APT 将要执行的变更。</p></div><button class="icon-button" type="button" aria-label="关闭" @click="cancelSoftwarePlan">×</button></div>
+            <div class="software-confirm-target"><small>目标软件包</small><b>{{ softwarePlan.package }}</b></div>
+            <div v-if="softwarePlan.already_installed" class="software-plan-note">{{ softwarePlan.message }}</div>
+            <template v-else>
+              <div class="software-plan-grid"><div><small>下载量</small><b>{{ softwarePlan.download_size }}</b></div><div><small>磁盘变化</small><b>{{ softwarePlan.disk_change }}</b></div></div>
+              <div class="software-plan-list"><b>将安装的软件包（{{ softwarePlan.changes?.install?.length ?? 0 }}）</b><p>{{ softwarePlan.changes?.install?.join('、') || '无' }}</p></div>
+              <div class="software-plan-list"><b>将卸载的软件包（{{ softwarePlan.changes?.remove?.length ?? 0 }}）</b><p>{{ softwarePlan.changes?.remove?.join('、') || '无' }}</p></div>
+              <div class="software-plan-warning">{{ softwarePlan.warning }}</div>
+            </template>
+            <div v-if="softwareActionError" class="error-banner">{{ softwareActionError }}</div>
+            <div class="software-confirm-actions"><el-button @click="cancelSoftwarePlan">取消</el-button><el-button type="primary" :loading="softwareActionLoading" :disabled="softwarePlan.already_installed" @click="confirmSoftwareAction">{{ softwarePlan.action === 'install' ? '确认安装' : '确认卸载' }}</el-button></div>
+          </section>
+        </div>
         <footer class="footer">HDM · Headless Desktop Manager <span>安全优先 · 本地优先 · 可恢复</span></footer>
       </section>
     </main>

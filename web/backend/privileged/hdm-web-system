@@ -1,0 +1,289 @@
+#!/usr/bin/python3
+"""Fixed-operation root helper for HDM Web software package tasks."""
+from __future__ import annotations
+import fcntl, grp, hashlib, json, os, re, secrets, stat, subprocess, sys, tempfile, time
+from pathlib import Path
+
+HELPER=Path("/usr/local/sbin/hdm-web-system")
+APT_GET="/usr/bin/apt-get"; DPKG_QUERY="/usr/bin/dpkg-query"
+SYSTEMD_RUN="/usr/bin/systemd-run"; SYSTEMCTL="/usr/bin/systemctl"
+STATE_DIR=Path("/var/lib/hdm-web/system-actions"); LOG_DIR=Path("/var/log/hdm-web")
+STATE_FILE=STATE_DIR/"software-task.json"; LOG_FILE=LOG_DIR/"software-task.log"
+LOCK_FILE=Path("/run/lock/hdm-web-system-actions.lock")
+MAX_LOG_BYTES=2*1024*1024; MAX_LOG_TAIL=24000
+PACKAGE_RE=re.compile(r"[a-z0-9][a-z0-9+.-]{0,127}\Z")
+TASK_RE=re.compile(r"[a-f0-9]{32}\Z")
+PLAN_RE=re.compile(r"[a-f0-9]{64}\Z")
+PROTECTED_EXACT={"apt","apt-utils","dpkg","dpkg-dev","sudo","systemd","systemd-sysv","systemd-resolved","systemd-timesyncd","bash","libc6","coreutils","util-linux","udev","init","init-system-helpers","grub2-common","grub-pc","grub-efi-amd64","grub-efi-amd64-bin","linux-base","ubuntu-minimal","ubuntu-standard","ubuntu-server","openssh-server","openssh-client","netplan.io","network-manager","iproute2","iputils-ping","python3-minimal","rustdesk","rustdesk-server","tigervnc-standalone-server","tigervnc-common","xserver-xorg-core","xorg","gdm3","lightdm","sddm","gnome-shell","ubuntu-desktop","ubuntu-desktop-minimal","xubuntu-desktop","kubuntu-desktop","lubuntu-desktop","ubuntu-mate-desktop","ubuntu-budgie-desktop","ubuntu-cinnamon-desktop","xrdp","x11vnc","novnc","websockify","xfce4","xfce4-session","mate-session-manager","mate-desktop-environment"}
+PROTECTED_PREFIXES=("linux-image","linux-modules","linux-headers","grub-","openssh-","network-manager-","xserver-xorg","gnome-","xfce","mate-","plasma-","kde-","rustdesk","tigervnc","cinnamon","budgie","lxqt","xubuntu-desktop","kubuntu-desktop","lubuntu-desktop","ubuntu-desktop")
+ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","HOME":"/root","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","DEBIAN_FRONTEND":"noninteractive","APT_LISTCHANGES_FRONTEND":"none"}
+
+class ActionError(RuntimeError):
+    def __init__(self,message:str,code:int=1): super().__init__(message); self.code=code
+
+def package_name(value:str)->str:
+    if not isinstance(value,str) or not PACKAGE_RE.fullmatch(value):
+        raise ActionError("软件包名称格式无效。只接受 Debian 软件包名称，不接受命令、参数或版本表达式。",2)
+    return value
+
+def group_gid()->int:
+    try: return grp.getgrnam("hdm-web").gr_gid
+    except KeyError as exc: raise ActionError("HDM Web 服务组不存在，请先修复 Web Console 安装。") from exc
+
+def safe_dir(path:Path,gid:int)->None:
+    if path.is_symlink(): raise ActionError(f"拒绝使用符号链接目录：{path}")
+    path.mkdir(mode=0o750,parents=True,exist_ok=True)
+    info=path.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0: raise ActionError(f"任务目录所有权异常：{path}")
+    os.chown(path,0,gid); os.chmod(path,0o750)
+
+def ensure_storage()->None:
+    gid=group_gid()
+    if any(path.is_symlink() for path in (Path("/var/lib"), STATE_DIR.parent, Path("/var/log"), LOG_DIR)):
+        raise ActionError("任务存储目录路径不能包含符号链接。")
+    safe_dir(STATE_DIR,gid); safe_dir(LOG_DIR,gid)
+    for path in (STATE_FILE,LOG_FILE):
+        if path.exists() and (path.is_symlink() or not path.is_file()): raise ActionError("任务状态或日志文件类型异常。")
+
+def atomic_json(data:dict)->None:
+    ensure_storage(); fd,name=tempfile.mkstemp(prefix=".software-task.",dir=STATE_DIR); temp=Path(name)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as stream:
+            json.dump(data,stream,ensure_ascii=False,separators=(",",":")); stream.flush(); os.fsync(stream.fileno())
+        os.chown(temp,0,group_gid()); os.chmod(temp,0o640); os.replace(temp,STATE_FILE)
+    finally: temp.unlink(missing_ok=True)
+
+def read_json()->dict:
+    ensure_storage()
+    if not STATE_FILE.exists(): return {"status":"idle","message":"尚无软件包任务记录。"}
+    fd=os.open(STATE_FILE,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_CLOEXEC",0))
+    with os.fdopen(fd,"r",encoding="utf-8") as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_size>64000: raise ActionError("任务状态文件权限或大小异常。")
+        os.fchown(stream.fileno(),0,group_gid())
+        os.fchmod(stream.fileno(),0o640)
+        data=json.load(stream)
+    if not isinstance(data,dict): raise ActionError("任务状态文件格式异常。")
+    return data
+
+def reset_log()->None:
+    ensure_storage()
+    fd=os.open(LOG_FILE,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os,"O_NOFOLLOW",0),0o640)
+    try:
+        os.fchown(fd,0,group_gid())
+        os.fchmod(fd,0o640)
+    finally:
+        os.close(fd)
+
+
+def append_log(line:str)->None:
+    ensure_storage(); fd=os.open(LOG_FILE,os.O_WRONLY|os.O_CREAT|os.O_APPEND|getattr(os,"O_NOFOLLOW",0),0o640)
+    try: os.fchown(fd,0,group_gid()); os.fchmod(fd,0o640); os.write(fd,(line.rstrip()+"\n").encode("utf-8",errors="replace"))
+    finally: os.close(fd)
+    if LOG_FILE.stat().st_size>MAX_LOG_BYTES:
+        content=LOG_FILE.read_bytes()[-MAX_LOG_BYTES//2:]; fd,name=tempfile.mkstemp(prefix=".software-log.",dir=LOG_DIR); temp=Path(name)
+        try:
+            with os.fdopen(fd,"wb") as stream: stream.write(content); stream.flush(); os.fsync(stream.fileno())
+            os.chown(temp,0,group_gid()); os.chmod(temp,0o640); os.replace(temp,LOG_FILE)
+        finally: temp.unlink(missing_ok=True)
+
+def redact_text(value:str)->str:
+    value=re.sub(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@",r"\1[redacted]@",value)
+    value=re.sub(r"(?i)([?&](?:token|password|passwd|access_token|api_key|secret)=)[^&\s]+",r"\1[redacted]",value)
+    return value
+
+
+def log_tail()->str:
+    ensure_storage()
+    if not LOG_FILE.exists(): return ""
+    fd=os.open(LOG_FILE,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0))
+    with os.fdopen(fd,"rb") as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0: raise ActionError("任务日志文件权限异常。")
+        os.fchown(stream.fileno(),0,group_gid())
+        os.fchmod(stream.fileno(),0o640)
+        stream.seek(max(0,info.st_size-MAX_LOG_TAIL)); return redact_text(stream.read(MAX_LOG_TAIL).decode("utf-8",errors="replace"))
+
+def run_fixed(argv:list[str],timeout:int=90)->subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",timeout=timeout,check=False,env=ENV,shell=False)
+    except subprocess.TimeoutExpired as exc: raise ActionError("APT 预检查超时；未执行任何安装或卸载。",503) from exc
+    except OSError as exc: raise ActionError(f"无法启动系统包管理器：{exc.__class__.__name__}",503) from exc
+
+def installed(package:str)->bool:
+    result=run_fixed([DPKG_QUERY,"-W","-f=$"+"{db:Status-Status}","--",package],timeout=10)
+    return result.returncode==0 and result.stdout.strip()=="installed"
+
+def is_protected(package:str)->bool:
+    return package in PROTECTED_EXACT or any(package.startswith(prefix) for prefix in PROTECTED_PREFIXES)
+
+def with_plan_hash(plan:dict)->dict:
+    canonical=json.dumps(plan,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+    plan["plan_hash"]=hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return plan
+
+
+def build_plan(action:str,package:str)->dict:
+    if action not in {"install","remove"}: raise ActionError("不支持的软件包操作。",2)
+    package=package_name(package)
+    if not Path(APT_GET).is_file() or not Path(DPKG_QUERY).is_file(): raise ActionError("当前主机没有可用的 APT/dpkg 软件包管理器。",503)
+    present=installed(package)
+    if action=="install" and present:
+        return with_plan_hash({"action":action,"package":package,"already_installed":True,
+                               "changes":{"install":[],"remove":[]},"message":f"{package} 已经安装，无需重复操作。"})
+    if action=="remove" and not present: raise ActionError(f"{package} 当前未安装，无法卸载。",409)
+    if action=="remove" and is_protected(package): raise ActionError(f"{package} 属于 HDM 保护的基础系统组件，禁止从 Web 软件中心卸载。",403)
+    command=[APT_GET,"--print-uris","--yes",action]
+    if action=="install": command.append("--no-install-recommends")
+    command.extend(["--",package]); result=run_fixed(command,timeout=120)
+    if result.returncode!=0:
+        detail=redact_text("\n".join(result.stdout.splitlines()[-8:])[:1800])
+        raise ActionError("APT 无法生成安全的操作预览。"+(f"\n{detail}" if detail else ""),422)
+    installs=[]; removals=[]; summary_mode=None
+    for line in result.stdout.splitlines():
+        stripped=line.strip()
+        if stripped in {"The following NEW packages will be installed:", "The following additional packages will be installed:", "The following packages will be upgraded:"}:
+            summary_mode="install"
+            continue
+        if stripped == "The following packages will be REMOVED:":
+            summary_mode="remove"
+            continue
+        if re.match(r"^\d+ upgraded,",stripped):
+            summary_mode=None
+        if summary_mode and stripped:
+            for token in stripped.split():
+                candidate=token.split(":",1)[0].rstrip(",")
+                if PACKAGE_RE.fullmatch(candidate):
+                    (installs if summary_mode=="install" else removals).append(candidate)
+        match=re.match(r"^(Inst|Remv)\s+([a-z0-9][a-z0-9+.-]{0,127})(?::[a-z0-9-]+)?(?:\s|$)",line)
+        if match: (installs if match.group(1)=="Inst" else removals).append(match.group(2))
+    installs=list(dict.fromkeys(installs)); removals=list(dict.fromkeys(removals))
+    if action=="install" and removals: raise ActionError("安装计划会移除现有软件包，出于系统安全考虑已阻止："+ "、".join(removals[:20]),403)
+    if action=="remove":
+        unexpected=[item for item in removals if item!=package]
+        if unexpected: raise ActionError("卸载计划还会移除其他软件包，已阻止本次操作："+ "、".join(unexpected[:20]),403)
+        if package not in removals: raise ActionError("APT 未返回可核实的目标卸载计划，已阻止操作。",422)
+    if action=="install" and package not in installs: raise ActionError("APT 未返回可核实的目标安装计划，已阻止操作。",422)
+    download=re.search(r"Need to get\s+(.+?)\s+of archives?\.",result.stdout,re.I)
+    disk=re.search(r"After this operation,\s+(.+?)\s+of additional disk space will be used\.",result.stdout,re.I)
+    freed=re.search(r"After this operation,\s+(.+?)\s+(?:of\s+)?disk space will be freed\.",result.stdout,re.I)
+    resolver_fingerprint=hashlib.sha256(redact_text(result.stdout).encode("utf-8")).hexdigest()
+    return with_plan_hash({"action":action,"package":package,"already_installed":False,"resolver_fingerprint":resolver_fingerprint,
+            "changes":{"install":installs,"remove":removals},
+            "download_size":download.group(1) if download else "0 B",
+            "disk_change":disk.group(1) if disk else (freed.group(1)+" 将释放" if freed else "由 APT 决定"),
+            "message":"预检查通过；执行前会再次模拟并核对软件包变更。",
+            "warning":"安装软件会以 root 权限运行软件仓库提供的维护脚本，部分软件可能重启服务；桌面和远程访问核心组件受保护。" if action=="install" else "仅卸载所选软件包，不执行 purge 或 autoremove。"})
+
+def lock_file(blocking:bool=True):
+    LOCK_FILE.parent.mkdir(parents=True,exist_ok=True)
+    if LOCK_FILE.is_symlink(): raise ActionError("系统操作锁文件不能是符号链接。")
+    fd=os.open(LOCK_FILE,os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0),0o600); stream=os.fdopen(fd,"a+")
+    try: fcntl.flock(stream.fileno(),fcntl.LOCK_EX|(0 if blocking else fcntl.LOCK_NB)); return stream
+    except BlockingIOError: stream.close(); return None
+
+def service_active(unit:str)->bool:
+    if not re.fullmatch(r"hdm-web-software-[a-f0-9]{32}\.service",unit): return False
+    result=run_fixed([SYSTEMCTL,"show","--property=ActiveState","--value",unit],timeout=5)
+    return result.returncode==0 and result.stdout.strip() in {"active","activating","reloading"}
+
+def task_status()->dict:
+    state=read_json()
+    if state.get("status")=="running" and not service_active(str(state.get("unit",""))):
+        lock=lock_file(blocking=False)
+        if lock is not None:
+            lock.close()
+            if int(time.time())-int(state.get("started_at",0) or 0)>30:
+                state.update({"status":"failed","updated_at":int(time.time()),"message":"任务进程已退出，但没有写入完成状态。请检查日志和 dpkg 状态，再决定是否重试。","exit_code":125})
+                atomic_json(state)
+    state["log_tail"]=log_tail(); return state
+
+def start_action(action:str,package:str,expected_plan_hash:str)->dict:
+    package=package_name(package)
+    if not isinstance(expected_plan_hash,str) or not PLAN_RE.fullmatch(expected_plan_hash):
+        raise ActionError("操作预览标识无效，请重新生成预览。",422)
+    plan=build_plan(action,package)
+    if plan.get("plan_hash")!=expected_plan_hash:
+        raise ActionError("APT 操作计划已变化，请重新预览并确认。",409)
+    if plan.get("already_installed"): raise ActionError(plan["message"],409)
+    lock=lock_file(blocking=False)
+    if lock is None: raise ActionError("另一个系统软件任务正在执行，请稍后查看任务中心。",409)
+    try:
+        previous=read_json()
+        if previous.get("status")=="running" and service_active(str(previous.get("unit",""))): raise ActionError("另一个系统软件任务正在执行，请稍后查看任务中心。",409)
+        task_id=secrets.token_hex(16); unit="hdm-web-software-"+task_id+".service"
+        state={"task_id":task_id,"unit":unit,"status":"running","action":action,"package":package,"plan":plan,"plan_hash":expected_plan_hash,
+               "started_at":int(time.time()),"updated_at":int(time.time()),"message":"已提交系统任务，正在启动软件包管理器。","exit_code":None}
+        atomic_json(state)
+        reset_log()
+        append_log(f"任务已创建：{action} {package}")
+        command=[SYSTEMD_RUN,"--quiet","--collect","--unit="+unit,"--property=Type=oneshot","--property=UMask=0022","--",str(HELPER),"worker",action,package,task_id]
+        result=run_fixed(command,timeout=20)
+        if result.returncode!=0:
+            state.update({"status":"failed","updated_at":int(time.time()),"message":"无法启动独立系统任务："+ "\n".join(result.stdout.splitlines()[-5:])[:1000],"exit_code":result.returncode})
+            atomic_json(state); raise ActionError(state["message"],503)
+        return state
+    finally: lock.close()
+
+def worker(action:str,package:str,task_id:str)->int:
+    if not re.fullmatch(r"[a-f0-9]{32}",os.environ.get("INVOCATION_ID","")): raise ActionError("后台工作进程只能由 systemd transient unit 启动。",403)
+    if not TASK_RE.fullmatch(task_id): raise ActionError("任务标识无效。",2)
+    package=package_name(package)
+    initial=read_json()
+    expected_unit="hdm-web-software-"+task_id+".service"
+    if initial.get("task_id")!=task_id or initial.get("unit")!=expected_unit or initial.get("status")!="running":
+        raise ActionError("任务状态已变化，拒绝执行过期任务。",409)
+    invocation=os.environ.get("INVOCATION_ID","")
+    active_invocation=run_fixed([SYSTEMCTL,"show","--property=InvocationID","--value",expected_unit],timeout=5)
+    if active_invocation.returncode!=0 or active_invocation.stdout.strip()!=invocation:
+        raise ActionError("后台工作进程与登记的 systemd 任务不匹配。",403)
+    lock=lock_file(blocking=True)
+    if lock is None: raise ActionError("无法取得系统软件任务锁。",3)
+    try:
+        state=read_json()
+        if state.get("task_id")!=task_id or state.get("unit")!=expected_unit or state.get("status")!="running":
+            raise ActionError("任务状态已变化，拒绝执行过期任务。",409)
+        plan=build_plan(action,package)
+        if plan.get("already_installed"): raise ActionError(plan["message"],409)
+        if plan.get("plan_hash")!=state.get("plan_hash"):
+            raise ActionError("APT 操作计划在任务启动前发生变化，已取消执行；请重新预览。",409)
+        append_log(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {action} {package}"); append_log("执行前安全预检查通过；APT 输出如下。")
+        command=[APT_GET,"-y",action]
+        if action=="install": command.append("--no-install-recommends")
+        command.extend(["--",package])
+        try:
+            with LOG_FILE.open("a",encoding="utf-8") as output:
+                os.chown(LOG_FILE,0,group_gid()); os.chmod(LOG_FILE,0o640)
+                result=subprocess.run(command,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",timeout=1800,check=False,env=ENV,shell=False)
+            code=result.returncode
+            message=f"{package} {'安装' if action=='install' else '卸载'}完成。" if code==0 else f"APT 执行失败，退出代码 {code}。请检查日志和 dpkg 状态。"
+        except subprocess.TimeoutExpired: code,message=124,"APT 操作超过 30 分钟，任务已超时。请检查 dpkg 状态后再重试。"
+        except OSError as exc: code,message=1,f"无法执行 APT：{exc.__class__.__name__}"
+        state.update({"status":"success" if code==0 else "failed","updated_at":int(time.time()),"message":message,"exit_code":code})
+        atomic_json(state); append_log(message); return code
+    except ActionError as exc:
+        try:
+            state=read_json()
+            if state.get("task_id")==task_id and state.get("status")=="running":
+                state.update({"status":"failed","updated_at":int(time.time()),"message":str(exc),"exit_code":exc.code})
+                atomic_json(state)
+                append_log("任务未执行："+str(exc))
+        except (ActionError,OSError,ValueError):
+            pass
+        raise
+    finally: lock.close()
+
+def main(argv:list[str])->int:
+    if os.geteuid()!=0: raise ActionError("此固定操作必须通过 HDM 限定的 sudo 权限调用。",403)
+    if argv==["status"]: print(json.dumps(task_status(),ensure_ascii=False)); return 0
+    if len(argv)==2 and argv[0] in {"plan-install","plan-remove"}: print(json.dumps(build_plan(argv[0].removeprefix("plan-"),argv[1]),ensure_ascii=False)); return 0
+    if len(argv)==3 and argv[0] in {"start-install","start-remove"}: print(json.dumps(start_action(argv[0].removeprefix("start-"),argv[1],argv[2]),ensure_ascii=False)); return 0
+    if len(argv)==4 and argv[0]=="worker": return worker(argv[1],argv[2],argv[3])
+    raise ActionError("不支持的 HDM Web 系统操作。",2)
+
+if __name__=="__main__":
+    try: raise SystemExit(main(sys.argv[1:]))
+    except ActionError as exc:
+        print(json.dumps({"error":str(exc),"code":exc.code},ensure_ascii=False),file=sys.stderr); raise SystemExit(exc.code)
+    except (OSError,ValueError,json.JSONDecodeError) as exc:
+        print(json.dumps({"error":f"系统操作失败：{exc.__class__.__name__}"},ensure_ascii=False),file=sys.stderr); raise SystemExit(1)

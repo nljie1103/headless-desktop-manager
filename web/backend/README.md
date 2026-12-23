@@ -13,7 +13,7 @@ FastAPI backend for the HDM browser console. The production process runs as the 
 
 ## Runtime and deployment
 
-Production deployment is handled by web/install-console-service.sh from the repository/release root. It creates a dedicated service account, Python venv, builds the frontend if the release bundle lacks it, installs the restricted updater helper, and deploys a systemd service. First-run setup selects 0.0.0.0 for public access or a private LAN IPv4/loopback for LAN-only access; default HTTP port is 8765. It also configures an optional advertised IP/domain, random path prefix, username and password. Terminal option 3 updates these values with atomic writes, service restart, health check and rollback on failure.
+Production deployment is handled by web/install-console-service.sh from the repository/release root. It creates a dedicated service account, Python venv, builds the frontend if the release bundle lacks it, installs the restricted updater and software-management helpers, and deploys a systemd service. First-run setup selects 0.0.0.0 for public access or a private LAN IPv4/loopback for LAN-only access; default HTTP port is 8765. It also configures an optional advertised IP/domain, random path prefix, username and password. Terminal option 3 updates these values with atomic writes, service restart, health check and rollback on failure.
 
 HTTP and HTTPS are both supported. Public HTTP is unencrypted and exposes credentials and sessions to on-path attackers; HTTPS is recommended. HTTPS requests receive Secure cookies automatically. Keep the reverse proxy on the same origin and preserve the configured random path prefix, Host, X-Forwarded-Proto and WebSocket Upgrade headers.
 
@@ -39,5 +39,7 @@ Run tests:
 - noVNC is served same-origin; browser WebSocket requires Origin validation and a one-use short-lived ticket.
 - Clipboard transfer is explicit and text-only; no background synchronization.
 - Resolution changes select only modes advertised by the connected virtual display and included in the fixed allowlist.
-- The updater uses a root-owned fixed-operation helper and exact sudoers command entries, then schedules a delayed Web service restart after update or rollback. No general sudo permission is granted.
-- General desktop install/switch/remove, package mutation and service-control actions are not exposed as arbitrary web operations.
+- The updater uses a root-owned fixed-operation helper and exact sudoers command entries, then schedules a delayed Web service restart after update or rollback.
+- Software install/remove uses a separate root-owned helper with a strict Debian package-name schema. The apt-get --print-uris preview must prove that install removes nothing and remove affects only the selected package; the preview fingerprint is checked on confirmation and again in the worker before mutation. Protected OS, SSH/network, desktop-session and remote-access packages cannot be removed through the generic package page. No purge, autoremove, arbitrary APT flags, URL, path, shell command or caller-selected executable is accepted.
+- Mutating package operations run as a transient systemd unit, not as a child tied to the Web request. The helper maintains one global package-task lock, bounded persistent task state/logs, rechecks the plan before execution and redacts common repository credentials in log output.
+- The API exposes only typed plan/action/status routes for package tasks. Desktop-app launch, desktop-environment lifecycle, Xorg/Wayland switching, mirror selection and general service control remain unavailable pending separate session-aware and recovery-safe designs. No general sudo permission is granted.

@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 let authenticated = false
 let overviewUnavailable = false
+let packageTaskStatus = {status:'idle',message:'尚无软件包任务',log_tail:''}
+let installedPackages = [{name:'curl',version:'8.5.0'},{name:'firefox',version:'130.0'}]
 const fixture = createServer(async (req,res) => {
   const path = new URL(req.url, 'http://localhost').pathname.replace(/^\/demo/, '')
   const json = (status, data) => { res.writeHead(status, {'Content-Type':'application/json'}); res.end(JSON.stringify(data)) }
@@ -21,10 +23,28 @@ const fixture = createServer(async (req,res) => {
   }
   if (path === '/api/v1/auth/session') return authenticated ? json(200,{authenticated:true,username:'test-user'}) : json(401,{})
   if (path === '/api/v1/auth/logout') { authenticated = false; return json(200,{authenticated:false}) }
+  if (path === '/api/v1/system/software') return authenticated ? json(200,{schema:1,package_count:installedPackages.length,application_count:1,packages:installedPackages,applications:[{id:'firefox.desktop',name:'Firefox',description:'Web Browser'}]}) : json(401,{})
+  if (path === '/api/v1/software/plan') {
+    if (!authenticated) return json(401,{})
+    let body=''; for await (const chunk of req) body += chunk
+    const {action,package:pkg}=JSON.parse(body)
+    return json(200,{action,package:pkg,plan_hash:'f'.repeat(64),already_installed:false,changes:{install:action==='install'?[pkg,'libfixture']:[],remove:action==='remove'?[pkg]:[]},download_size:'12 MB',disk_change:'35 MB',warning:action==='install'?'软件包维护脚本会以系统权限运行。':'仅卸载目标软件包。'})
+  }
+  if (path === '/api/v1/software/action') {
+    if (!authenticated) return json(401,{})
+    let body=''; for await (const chunk of req) body += chunk
+    const {action,package:pkg,confirm}=JSON.parse(body)
+    if (confirm !== true) return json(422,{detail:'需要确认'})
+    installedPackages = action==='install' ? [...installedPackages,{name:pkg,version:'1.0'}] : installedPackages.filter(item=>item.name!==pkg)
+    packageTaskStatus={task_id:'fixture-task',status:'success',action,package:pkg,message:pkg+(action==='install'?' 安装完成。':' 卸载完成。'),updated_at:Math.floor(Date.now()/1000),exit_code:0,log_tail:'APT fixture completed'}
+    return json(202,packageTaskStatus)
+  }
+  if (path === '/api/v1/software/task') return authenticated ? json(200,packageTaskStatus) : json(401,{})
+  if (path === '/api/v1/update/task') return authenticated ? json(200,{status:'idle',message:'尚无更新任务',versions:[]}) : json(401,{})
   if (path.startsWith('/api/')) {
     if (!authenticated) return json(401,{})
     if (overviewUnavailable && path.endsWith('/overview')) return json(503,{detail:'暂时无法读取主机'})
-    return json(200,{hdm_version:'5.6.6',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
+    return json(200,{hdm_version:'5.6.7',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
   }
   try {
     const file = path.startsWith('/assets/') ? join(dist,path.slice(1)) : join(dist,'index.html')
@@ -75,6 +95,34 @@ try {
   assert.equal(await evaluate('document.querySelector(".shell").classList.contains("sidebar-collapsed")'),true)
   await click('.sidebar-toggle');await sleep(250)
   assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().width'),240)
+
+  // Software center: plan first, confirm explicitly, then inspect the persistent task.
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("软件中心")).click()')
+  await waitFor('!!document.querySelector(".software-install-form") && document.body.textContent.includes("Firefox")')
+  await input('.software-install-form input','htop')
+  await click('.software-install-form button[type="submit"]')
+  await waitFor('!!document.querySelector(".software-confirm-dialog")')
+  assert.equal(await evaluate('document.querySelector(".software-confirm-dialog").textContent.includes("htop")'),true)
+  assert.equal(await evaluate('document.querySelector(".software-confirm-dialog").textContent.includes("libfixture")'),true)
+  await click('.software-confirm-actions button:last-child')
+  await waitFor('document.body.textContent.includes("htop 安装完成。")')
+  assert.equal(await evaluate('document.body.textContent.includes("APT fixture completed")'),true)
+
+  // Uninstall is also a preview + explicit confirmation, not a direct row action.
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("软件中心")).click()')
+  await waitFor('!!document.querySelector(".software-tabs button")')
+  await evaluate('Array.from(document.querySelectorAll(".software-tabs button")).find(e=>e.textContent.includes("全部软件包")).click()')
+  await waitFor('Array.from(document.querySelectorAll(".package-row")).some(e=>e.textContent.includes("htop"))')
+  await evaluate('Array.from(document.querySelectorAll(".package-row")).find(e=>e.textContent.includes("htop")).querySelector(".package-remove-button").click()')
+  await waitFor('!!document.querySelector(".software-confirm-dialog")')
+  assert.equal(await evaluate('document.querySelector(".software-confirm-dialog").textContent.includes("确认卸载软件包")'),true)
+  await click('.software-confirm-actions button:last-child')
+  await waitFor('document.body.textContent.includes("htop 卸载完成。")')
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("任务中心")).click()')
+  await waitFor('document.body.textContent.includes("后台任务")')
+  assert.equal(await evaluate('document.body.textContent.includes("软件包管理")'),true)
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
+
   overviewUnavailable=true
   await click('.top-actions button[title="刷新状态"]')
   await waitFor('!!document.querySelector(".error-banner")')
@@ -86,11 +134,12 @@ try {
   assert.equal(await evaluate('!!document.querySelector(".sidebar")'),false)
   await input('#login-username','test-user');await input('#login-password','123456');await click('.login-submit')
   await waitFor('!!document.querySelector(".sidebar")')
+  await waitFor('!!document.querySelector(".top-actions button[title=\\"刷新状态\\"]")')
   authenticated=false
   await click('.top-actions button[title="刷新状态"]')
   await waitFor('!!document.querySelector(".login-form")')
   assert.equal(await evaluate('!!document.querySelector(".sidebar")'),false)
-  console.log('PASS Chromium: standalone empty login, bad/correct credentials, sidebar collapse/expand, theme persistence, reload, API failure, logout, expired session')
+  console.log('PASS Chromium: login/session, sidebar/theme, software install/remove previews and confirmation, task center, API failure and logout')
 } finally {
   ws?.close()
   chromium.kill()

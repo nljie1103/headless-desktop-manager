@@ -336,8 +336,10 @@ hdm_v2_uninstall_preview() {
   fi
   if [[ ${HDM_TEST_MODE:-0} != 1 ]] && {
     [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service ||
-       -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ||
-       -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ||
+       -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ||\
+       -e /etc/sudoers.d/hdm-web-system || -L /etc/sudoers.d/hdm-web-system ||
+       -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ||\
+       -e /usr/local/sbin/hdm-web-system || -L /usr/local/sbin/hdm-web-system ||
        -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]
   }; then
     [[ -x $installed/web/uninstall-console-service.sh ]] || { hdm_warn '找不到 Web 控制台卸载程序。'; return 2; }
@@ -393,8 +395,10 @@ hdm_v2_uninstall_worker() {
   hdm_v2_uninstall_cleanup_owned_files "$delete_config" "$remove_desktop" || return 1
   if [[ ${HDM_TEST_MODE:-0} != 1 ]]; then
     if [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service ||
-          -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ||
-          -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ||
+          -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ||\
+       -e /etc/sudoers.d/hdm-web-system || -L /etc/sudoers.d/hdm-web-system ||
+          -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ||\
+       -e /usr/local/sbin/hdm-web-system || -L /usr/local/sbin/hdm-web-system ||
           -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]; then
       bash "$installed/web/uninstall-console-service.sh" || return 1
     fi

@@ -325,6 +325,9 @@ chown root:root /etc/systemd/system/hdm-web.service
 if [[ -f $ROOT/web/install-updater-agent.sh && -f $ROOT/web/backend/privileged/hdm-web-updater ]]; then
   bash "$ROOT/web/install-updater-agent.sh" hdm-web
 fi
+if [[ -f $ROOT/web/install-system-agent.sh && -f $ROOT/web/backend/privileged/hdm-web-system ]]; then
+  bash "$ROOT/web/install-system-agent.sh" hdm-web
+fi
 
 systemctl daemon-reload
 systemctl enable hdm-web.service

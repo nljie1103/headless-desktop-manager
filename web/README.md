@@ -12,7 +12,7 @@ The installer:
 
 - Creates the dedicated, non-login hdm-web system account.
 - Installs the Python virtual environment and builds the frontend when the release bundle does not already contain web/frontend/dist.
-- Installs noVNC assets and the restricted updater helper/sudoers entry.
+- Installs noVNC assets, the restricted updater helper, and a separate fixed-operation software-management helper/sudoers entry.
 - Creates /etc/systemd/system/hdm-web.service and enables it at boot.
 - Starts Uvicorn on the selected IPv4 bind address: 0.0.0.0 for direct public access, a private LAN address for LAN-only access, or 127.0.0.1 when no LAN address is available. The default port is 8765.
 - Creates the private login record and a random first-run setup state. After the single installation progress bar completes, the interactive wizard selects public/LAN access, port, private URL path, username and password.
@@ -76,13 +76,16 @@ The reverse proxy must preserve the same public origin and configured path for t
 
 - Vue 3 + TypeScript browser console with a responsive management layout.
 - FastAPI system information API over existing HDM status, diagnosis, desktop-chain, software and resource interfaces.
+- Debian/Ubuntu package install/remove with apt-get --print-uris preview, explicit confirmation and plan-fingerprint matching, protected base/desktop/remote-access packages, persistent systemd task execution and bounded logs.
+- Task Center for software-package operations and HDM online-update status/logs.
 - Separate desktop-environment inventory for GNOME, KDE Plasma, XFCE, MATE, Xorg and Wayland session evidence.
 - Browser remote desktop through same-origin noVNC assets and a loopback-only VNC TCP target.
 - Short-lived, one-use WebSocket tickets, Origin checks and a single interactive connection lock.
 - Full-screen, fit/native scaling, resolution selection, optional browser-viewport synchronization, image quality/compression, text-only clipboard transfer and PNG screenshots.
 - Fixed Kbps stream-shaping presets and live transmit/receive counters.
 - Stable-release online updater using the existing SHA256/archive verification and atomic release switch; it schedules a delayed hdm-web.service restart after update or rollback.
-- No arbitrary shell/command endpoint. General desktop installation, switching, package mutation and service control remain unavailable until each operation has a dedicated privileged contract, preflight, task log and rollback design.
+- No arbitrary shell/command endpoint. The package manager exposes only validated package names and fixed APT install/remove operations; install plans that remove existing packages and remove plans that touch anything beyond the selected package are blocked. It never runs purge or autoremove.
+- Desktop-environment install/remove, Xorg/Wayland session switching, desktop-app launching, APT mirror selection and general service control are still not exposed. These require their own compatibility checks, user-session bridge, recovery plan and task contracts.
 
 ## Local development
 
@@ -117,7 +120,7 @@ For local repository development, web/backend/dev/hdm wraps the repository's cur
 
 ## Restricted online updater
 
-The production installer provisions the root-owned fixed-operation helper for hdm-web. Its sudoers entry allows only status, versions, install-release and rollback-previous. Never grant the Web API account general sudo access or arbitrary command execution.
+The production installer provisions two separate root-owned helpers. The updater helper allows only status, versions, install-release and rollback-previous. The software helper allows only status, plan-install, plan-remove, start-install and start-remove, and accepts a validated Debian package name rather than a command, path or APT option. It runs package changes in a transient systemd unit, re-simulates immediately before mutation and compares a plan fingerprint so a stale preview cannot silently execute, rejects package removals outside the explicit target, and stores bounded task logs readable by the service account. Package task logs redact repository URL credentials and common secret query parameters. Never grant the Web API account general sudo access or arbitrary command execution.
 
 ## Web appearance and login
 

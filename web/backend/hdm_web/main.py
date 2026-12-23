@@ -7,6 +7,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -32,6 +33,7 @@ from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedD
 from .traffic import DesktopTrafficController
 from .path_prefix import AccessPathMiddleware
 from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
+from . import system_actions
 
 
 @asynccontextmanager
@@ -103,6 +105,17 @@ class DesktopBandwidthRequest(BaseModel):
 class UpdateInstallRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirm: StrictBool
+
+
+class SoftwarePackageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["install", "remove"]
+    package: StrictStr = Field(min_length=1, max_length=128)
+
+
+class SoftwareActionRequest(SoftwarePackageRequest):
+    confirm: StrictBool
+    plan_hash: StrictStr = Field(min_length=64, max_length=64, pattern=r"^[a-f0-9]{64}$")
 
 
 
@@ -279,6 +292,32 @@ async def system_software():
         return adapter().software()
     except HDMCommandError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/software/plan", dependencies=[Depends(require_bearer)])
+async def software_package_plan(request: SoftwarePackageRequest):
+    try:
+        return await asyncio.to_thread(system_actions.plan, request.action, request.package)
+    except system_actions.SystemActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/software/action", status_code=202, dependencies=[Depends(require_bearer)])
+async def software_package_action(request: SoftwareActionRequest):
+    if request.confirm is not True:
+        raise HTTPException(status_code=422, detail="Explicit confirmation is required.")
+    try:
+        return await asyncio.to_thread(system_actions.start, request.action, request.package, request.plan_hash)
+    except system_actions.SystemActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/software/task", dependencies=[Depends(require_bearer)])
+async def software_package_task():
+    try:
+        return await asyncio.to_thread(system_actions.status)
+    except system_actions.SystemActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/system/desktop-environments", dependencies=[Depends(require_bearer)])

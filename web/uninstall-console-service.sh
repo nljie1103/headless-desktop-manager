@@ -5,6 +5,8 @@ set -euo pipefail
 UNIT=/etc/systemd/system/hdm-web.service
 SUDOERS=/etc/sudoers.d/hdm-web-updater
 HELPER=/usr/local/sbin/hdm-web-updater
+SYSTEM_SUDOERS=/etc/sudoers.d/hdm-web-system
+SYSTEM_HELPER=/usr/local/sbin/hdm-web-system
 START=/usr/local/lib/hdm-web/start.sh
 have_unit=0
 
@@ -41,6 +43,23 @@ if [[ -e $HELPER || -L $HELPER ]]; then
     exit 1
   }
 fi
+if [[ -e $SYSTEM_SUDOERS || -L $SYSTEM_SUDOERS ]]; then
+  [[ -f $SYSTEM_SUDOERS && ! -L $SYSTEM_SUDOERS ]] || { echo "拒绝处理非普通 HDM system sudoers 文件。" >&2; exit 1; }
+  [[ $(stat -c '%u:%a' "$SYSTEM_SUDOERS") == '0:440' ]] || { echo "HDM system sudoers 文件所有权或权限异常。" >&2; exit 1; }
+  expected_system='# HDM Web Console: fixed package-management actions only.
+hdm-web ALL=(root) NOPASSWD: /usr/local/sbin/hdm-web-system'
+  [[ $(cat "$SYSTEM_SUDOERS") == "$expected_system" ]] || { echo "HDM system sudoers 内容不匹配，拒绝删除。" >&2; exit 1; }
+  visudo -cf "$SYSTEM_SUDOERS" >/dev/null
+  visudo -c >/dev/null
+fi
+if [[ -e $SYSTEM_HELPER || -L $SYSTEM_HELPER ]]; then
+  [[ -f $SYSTEM_HELPER && ! -L $SYSTEM_HELPER && $(stat -c '%u:%a' "$SYSTEM_HELPER") == '0:755' ]] || {
+    echo "System helper 所有权或权限异常，拒绝删除。" >&2; exit 1;
+  }
+  grep -Fq 'Fixed-operation root helper for HDM Web software package tasks.' "$SYSTEM_HELPER" || {
+    echo "System helper 内容不匹配，拒绝删除。" >&2; exit 1;
+  }
+fi
 
 if [[ -e $START || -L $START ]]; then
   [[ -f $START && ! -L $START && $(stat -c '%u:%a' "$START") == '0:755' ]] || {
@@ -64,12 +83,17 @@ if [[ -f $SUDOERS ]]; then
   rm -- "$SUDOERS"
   visudo -c >/dev/null
 fi
+if [[ -f $SYSTEM_SUDOERS ]]; then
+  rm -- "$SYSTEM_SUDOERS"
+  visudo -c >/dev/null
+fi
 [[ ! -f $HELPER ]] || rm -- "$HELPER"
+[[ ! -f $SYSTEM_HELPER ]] || rm -- "$SYSTEM_HELPER"
 if [[ -f $START ]]; then
   rm -- "$START"
   rmdir /usr/local/lib/hdm-web 2>/dev/null || true
 fi
 
 printf 'HDM Web Console 服务已停止并移除。\n'
-printf '保留：/etc/hdm 中的端口/登录配置和密码哈希、/var/lib/hdm-web、/var/lib/hdm、/var/log/hdm、历史版本与所有桌面软件。\n'
+printf '保留：/etc/hdm 中的端口/登录配置和密码哈希、/var/lib/hdm-web（含任务记录）、/var/lib/hdm、/var/log/hdm、/var/log/hdm-web、历史版本与所有桌面软件。\n'
 printf 'hdm-web 系统账户、Python 虚拟环境和 noVNC 软件包保留，便于以后重新安装。\n'
