@@ -35,8 +35,9 @@ hdm_bootstrap_confirm() {
   [[ $answer == y || $answer == Y ]]
 }
 if [[ $INSTALL_NOW != 1 && -t 0 && -t 1 && ${HDM_NO_MENU:-0} != 1 ]]; then
-  current_version="v$VERSION"
-  if [[ -r /opt/hdm/current/VERSION ]]; then current_version="v$(cat /opt/hdm/current/VERSION)"; fi
+  current_version="HDM"
+  if [[ -r /opt/hdm/current/VERSION ]]; then current_version="v$(cat /opt/hdm/current/VERSION)"
+  fi
   printf '\nHDM Headless Desktop Manager\n'
   printf '管理菜单\n'
   printf '版本 %s · 系统管理中心\n\n' "$current_version"
@@ -84,12 +85,58 @@ for tool in bash tar mktemp sha256sum python3; do command -v "$tool" >/dev/null 
 if [[ $(uname -s) != Linux ]]; then
   echo 'HDM 只能安装到 Linux，当前内核不是 Linux。' >&2; exit 1
 fi
-printf 'HDM 正在安装...\n'
 STAGE=$(mktemp -d /tmp/hdm-bootstrap.XXXXXXXX)
 cleanup() { rm -rf -- "$STAGE"; }
-trap cleanup EXIT
-HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-if [[ -f "$HERE/hdm.sh" && -f "$HERE/VERSION" ]]; then
+LOG_FILE=$(mktemp /tmp/hdm-install.XXXXXXXX.log)
+STATUS_FILE=$(mktemp /tmp/hdm-install-status.XXXXXXXX)
+chmod 0600 "$LOG_FILE" "$STATUS_FILE"
+exec 3>&1
+exec >>"$LOG_FILE" 2>&1
+HDM_OPEN_MENU_AFTER_INSTALL=0
+PROGRESS_PID=''
+hdm_finish_install() {
+  local install_status=$1
+  printf done >"$STATUS_FILE"
+  if [[ -n $PROGRESS_PID ]]; then wait "$PROGRESS_PID" 2>/dev/null || true; fi
+  if (( install_status == 0 )); then
+    if [[ -t 3 ]]; then printf '\r\033[2KHDM 安装完成。\n' >&3; else printf 'HDM 安装完成。\n' >&3; fi
+    local credentials
+    credentials=$(awk '/HDM Web 控制台初始登录凭据/{found=1;next} found && /^用户名：/{u=$0;next} found && /^密码：/{print u;print;exit}' "$LOG_FILE")
+    [[ -z $credentials ]] || printf '%s\n' "$credentials" >&3
+    rm -f -- "$LOG_FILE"
+  else
+    if [[ -t 3 ]]; then printf '\r\033[2KHDM 安装失败。\n' >&3; else printf 'HDM 安装失败。\n' >&3; fi
+    printf '错误日志：%s\n' "$LOG_FILE" >&3
+    sed -E 's/^密码：.*/密码：[已隐藏]/' "$LOG_FILE" | tail -n 25 >&3
+  fi
+  rm -f -- "$STATUS_FILE"
+  if (( install_status == 0 )) && [[ $HDM_OPEN_MENU_AFTER_INSTALL == 1 ]]; then
+    hdm_open_after_install
+  fi
+}
+hdm_exit_trap() { local rc=$?; cleanup; hdm_finish_install "$rc"; }
+trap hdm_exit_trap EXIT
+(
+  BAR_WIDTH=24
+  FRAME=0
+  while [[ ! -s "$STATUS_FILE" ]]; do
+    start=$((FRAME % (BAR_WIDTH + 8) - 8))
+    bar=''
+    for ((i=0; i<BAR_WIDTH; i++)); do
+      if (( i >= start && i < start + 8 )); then bar+='#'; else bar+=' '; fi
+    done
+    if [[ -t 3 ]]; then printf '\rHDM 安装中 [%s]' "$bar" >&3; elif (( FRAME == 0 )); then printf 'HDM 安装中...\n' >&3; fi
+    FRAME=$((FRAME + 1))
+    sleep 0.12
+  done
+) &
+PROGRESS_PID=$!
+SCRIPT_PATH="${BASH_SOURCE[0]-}"
+HERE=''
+if [[ -n $SCRIPT_PATH && -f $SCRIPT_PATH ]]; then
+  HERE=$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
+fi
+if [[ -n $HERE && -f "$HERE/hdm.sh" && -f "$HERE/VERSION" ]]; then
   SOURCE=$HERE
   : # local source
 else
@@ -127,10 +174,9 @@ TARGET="/opt/hdm/releases/v$VERSION"
 mkdir -p /opt/hdm/releases /etc/hdm /var/lib/hdm /var/cache/hdm /var/log/hdm
 chmod 700 /etc/hdm /var/lib/hdm /var/cache/hdm /var/log/hdm
 hdm_open_after_install() {
-  # Avoid blocking automated provisioning, remote non-TTY sessions, CI and pipelines.
-  if [[ -t 0 && -t 1 && ${HDM_NO_AUTO_MENU:-0} != 1 ]]; then
-    printf '正在打开 HDM...\n'
-    bash /opt/hdm/current/hdm.sh
+  # The installer's stdout is redirected to its private log; FD 3 remains the terminal.
+  if [[ -t 0 && -t 3 && ${HDM_NO_AUTO_MENU:-0} != 1 ]]; then
+    bash /opt/hdm/current/hdm.sh >&3 2>&3
   fi
 }
 if [[ -e $TARGET ]]; then
@@ -155,7 +201,6 @@ if [[ -e $TARGET ]]; then
   else
     echo "当前系统未检测到可用的 systemd；HDM 核心已安装，Web Console 常驻服务暂不部署。" >&2
   fi
-  hdm_open_after_install
   exit 0
 fi
 mkdir -p "$STAGE/release"
@@ -173,4 +218,4 @@ else
   echo "当前系统未检测到可用的 systemd；HDM 核心已安装，Web Console 常驻服务暂不部署。" >&2
 fi
 printf 'HDM v%s 安装成功\n' "$VERSION"
-hdm_open_after_install
+HDM_OPEN_MENU_AFTER_INSTALL=1
