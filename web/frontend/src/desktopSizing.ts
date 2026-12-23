@@ -27,10 +27,31 @@ export function parseDesktopResolutions(values: unknown): DesktopResolution[] {
   return [...unique.values()]
 }
 
+export function normalizeDesktopPixelRatio(value: unknown): number {
+  const ratio = Number(value)
+  if (!Number.isFinite(ratio) || ratio <= 0) return 1
+  return Math.min(4, Math.max(1, ratio))
+}
+
+export function shouldRestoreDesktopResolution(
+  original: unknown,
+  lastManaged: unknown,
+  current: unknown,
+): boolean {
+  return typeof original === 'string'
+    && /^\d{3,4}x\d{3,4}$/.test(original)
+    && typeof lastManaged === 'string'
+    && /^\d{3,4}x\d{3,4}$/.test(lastManaged)
+    && typeof current === 'string'
+    && current === lastManaged
+    && current !== original
+}
+
 export function chooseDesktopResolution(
   availableModes: unknown,
   viewportWidth: number,
   viewportHeight: number,
+  devicePixelRatio: unknown = 1,
 ): string | null {
   if (!Number.isFinite(viewportWidth) || !Number.isFinite(viewportHeight)) return null
   if (viewportWidth < 1 || viewportHeight < 1) return null
@@ -38,8 +59,9 @@ export function chooseDesktopResolution(
   const modes = parseDesktopResolutions(availableModes)
   if (!modes.length) return null
 
-  const width = Math.floor(viewportWidth)
-  const height = Math.floor(viewportHeight)
+  const pixelRatio = normalizeDesktopPixelRatio(devicePixelRatio)
+  const width = Math.floor(viewportWidth * pixelRatio)
+  const height = Math.floor(viewportHeight * pixelRatio)
   const fitting = modes.filter(mode => mode.width <= width && mode.height <= height)
 
   // If the viewport is smaller than the minimum server mode, use the smallest

@@ -63,6 +63,7 @@ app.add_middleware(
 class DesktopResolutionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     resolution: StrictStr
+    expected_current: StrictStr | None = None
 
 
 class DesktopBandwidthRequest(BaseModel):
@@ -148,7 +149,9 @@ async def set_desktop_resolution(request: DesktopResolutionRequest):
     async with app.state.desktop_display_lock:
         try:
             return await asyncio.to_thread(
-                app.state.desktop_display.set_resolution, request.resolution
+                app.state.desktop_display.set_resolution,
+                request.resolution,
+                request.expected_current,
             )
         except UnsupportedDesktopResolution as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

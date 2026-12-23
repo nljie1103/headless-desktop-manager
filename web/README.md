@@ -1,6 +1,6 @@
 # HDM Web Console — foundation
 
-This directory starts the browser-based console over the existing HDM engine. It does not replace the terminal CLI and does not expose privileged or general system mutations. The desktop page provides a narrowly scoped unprivileged display-mode switch, live VNC stream bandwidth controls, and optional browser-to-display resolution synchronization.
+This directory starts the browser-based console over the existing HDM engine. It does not replace the terminal CLI and does not expose privileged or general system mutations. The desktop page provides a narrowly scoped unprivileged display-mode switch, live VNC stream bandwidth controls, and optional browser-to-display resolution synchronization with high-DPI selection and safe original-resolution restoration.
 
 ## Current scope
 

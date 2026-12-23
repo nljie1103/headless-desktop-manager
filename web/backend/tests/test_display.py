@@ -50,6 +50,30 @@ class DesktopDisplayControllerTests(unittest.TestCase):
         self.assertEqual(result["current"], "1920x1080")
         run.assert_any_call(["--output", "VNC-0", "--mode", "1920x1080"])
 
+    def test_expected_current_prevents_overwriting_an_external_resolution_change(self):
+        controller = self.make_controller()
+        with patch.object(controller, "_run", return_value=SAMPLE) as run:
+            result = controller.set_resolution("1920x1080", expected_current="1600x900")
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["reason"], "current_resolution_changed")
+        self.assertEqual(result["current"], "1280x720")
+        run.assert_called_once_with(["--query"])
+
+    def test_expected_current_allows_a_verified_restore(self):
+        controller = self.make_controller()
+        changed = SAMPLE.replace(
+            "VNC-0 connected primary 1280x720+0+0",
+            "VNC-0 connected primary 1920x1080+0+0",
+        )
+        changed = changed.replace("1280x720      59.86*", "1280x720      59.86")
+        changed = changed.replace("1920x1080     59.96", "1920x1080     59.96*")
+        restored = SAMPLE
+        with patch.object(controller, "_run", side_effect=[changed, "", restored]) as run:
+            result = controller.set_resolution("1280x720", expected_current="1920x1080")
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["current"], "1280x720")
+        run.assert_any_call(["--output", "VNC-0", "--mode", "1280x720"])
+
     def test_rejects_unlisted_resolution_before_running_mutation(self):
         controller = self.make_controller()
         with patch.object(controller, "_run", return_value=SAMPLE) as run:

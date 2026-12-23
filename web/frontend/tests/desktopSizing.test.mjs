@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chooseDesktopResolution, parseDesktopResolutions } from '../src/desktopSizing.ts'
+import { chooseDesktopResolution, normalizeDesktopPixelRatio, parseDesktopResolutions, shouldRestoreDesktopResolution } from '../src/desktopSizing.ts'
 
 const modes = [
   '800x600',
@@ -42,4 +42,24 @@ test('returns null for an empty or invalid viewport', () => {
   assert.equal(chooseDesktopResolution([], 1280, 720), null)
   assert.equal(chooseDesktopResolution(modes, 0, 720), null)
   assert.equal(chooseDesktopResolution(modes, Number.NaN, 720), null)
+})
+
+test('uses device pixel ratio when selecting a high-DPI remote mode', () => {
+  assert.equal(chooseDesktopResolution(modes, 1200, 675, 1), '800x600')
+  assert.equal(chooseDesktopResolution(modes, 1200, 675, 2), '1920x1080')
+})
+
+test('normalizes invalid and excessive device pixel ratios safely', () => {
+  assert.equal(normalizeDesktopPixelRatio(Number.NaN), 1)
+  assert.equal(normalizeDesktopPixelRatio(0), 1)
+  assert.equal(normalizeDesktopPixelRatio(0.75), 1)
+  assert.equal(normalizeDesktopPixelRatio(2), 2)
+  assert.equal(normalizeDesktopPixelRatio(8), 4)
+})
+
+test('restores only when the current resolution is still the last HDM-managed mode', () => {
+  assert.equal(shouldRestoreDesktopResolution('1280x720', '1920x1080', '1920x1080'), true)
+  assert.equal(shouldRestoreDesktopResolution('1280x720', '1920x1080', '1280x720'), false)
+  assert.equal(shouldRestoreDesktopResolution('1280x720', '1920x1080', '1600x900'), false)
+  assert.equal(shouldRestoreDesktopResolution('', '1920x1080', '1920x1080'), false)
 })

@@ -164,18 +164,37 @@ class DesktopDisplayController:
                 "reason": str(exc),
             }
 
-    def set_resolution(self, resolution: str) -> dict[str, Any]:
+    def set_resolution(
+        self,
+        resolution: str,
+        expected_current: str | None = None,
+    ) -> dict[str, Any]:
         if not isinstance(resolution, str):
             raise UnsupportedDesktopResolution("分辨率必须使用宽度x高度格式")
         match = self._RESOLUTION_RE.fullmatch(resolution)
         if not match:
             raise UnsupportedDesktopResolution("分辨率格式无效")
         width, height = int(match.group(1)), int(match.group(2))
+        if expected_current is not None and (
+            not isinstance(expected_current, str)
+            or not self._RESOLUTION_RE.fullmatch(expected_current)
+        ):
+            raise UnsupportedDesktopResolution("预期当前分辨率格式无效")
         before = self._query()
         if (width, height) not in self.ALLOWED_RESOLUTIONS:
             raise UnsupportedDesktopResolution("该分辨率不在允许列表中")
         if resolution not in before["available_modes"]:
             raise UnsupportedDesktopResolution("当前虚拟显示服务不支持该分辨率")
+        if expected_current is not None and before["current"] != expected_current:
+            before.pop("_output", None)
+            before["changed"] = False
+            before["reason"] = "current_resolution_changed"
+            return before
+        if before["current"] == resolution:
+            before.pop("_output", None)
+            before["changed"] = False
+            before["reason"] = "already_at_target"
+            return before
         output_name = before.get("_output")
         if not isinstance(output_name, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", output_name):
             raise DesktopDisplayError("无法安全识别虚拟显示输出")
@@ -185,4 +204,6 @@ class DesktopDisplayController:
         if after["current"] != resolution:
             raise DesktopDisplayError("显示服务未确认切换到请求的分辨率")
         after.pop("_output", None)
+        if expected_current is not None:
+            after["changed"] = True
         return after

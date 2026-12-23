@@ -43,11 +43,17 @@ class FakeDisplayController:
             "available_modes": ["1280x720", "1920x1080"],
         }
 
-    def set_resolution(self, resolution):
+    def set_resolution(self, resolution, expected_current=None):
+        current = self.status()["current"]
+        if expected_current is not None and current != expected_current:
+            return {**self.status(), "changed": False, "reason": "current_resolution_changed"}
+        if current == resolution:
+            return {**self.status(), "changed": False, "reason": "already_at_target"}
         return {
             "available": True, "display": ":1", "output": "VNC-0",
             "current": resolution,
             "available_modes": ["1280x720", "1920x1080"],
+            **({"changed": True} if expected_current is not None else {}),
         }
 
 
@@ -131,7 +137,20 @@ class ApiContractTests(unittest.TestCase):
                                     json={"resolution": "1920x1080"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["current"], "1920x1080")
-        app.state.desktop_display.set_resolution.assert_called_once_with("1920x1080")
+        app.state.desktop_display.set_resolution.assert_called_once_with("1920x1080", None)
+
+    def test_conditional_display_restore_does_not_overwrite_a_changed_mode(self):
+        response = self.client.post(
+            "/api/v1/desktop/display",
+            headers=self.headers,
+            json={"resolution": "1280x720", "expected_current": "1920x1080"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["changed"])
+        self.assertEqual(response.json()["reason"], "current_resolution_changed")
+        app.state.desktop_display.set_resolution.assert_called_once_with(
+            "1280x720", "1920x1080"
+        )
 
     def test_display_control_rejects_extra_payload_fields(self):
         response = self.client.post("/api/v1/desktop/display", headers=self.headers,

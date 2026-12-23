@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { chooseDesktopResolution } from './desktopSizing'
+import { chooseDesktopResolution, normalizeDesktopPixelRatio, shouldRestoreDesktopResolution } from './desktopSizing'
 
 type Json = Record<string, any>
 type Page = 'overview' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks'
@@ -23,6 +23,9 @@ const desktopViewport = ref<HTMLElement | null>(null)
 const desktopFit = ref(true)
 const desktopResizeMode = ref<'scale' | 'sync'>('scale')
 const desktopResizeModeStatus = ref('保持 Linux 桌面原有分辨率，仅在浏览器内缩放画面。')
+const desktopDevicePixelRatio = ref(1)
+const desktopSyncOriginalResolution = ref<string | null>(null)
+const desktopLastManagedResolution = ref<string | null>(null)
 const desktopFullscreenActive = ref(false)
 const desktopResolution = ref('')
 const desktopResolutionLoading = ref(false)
@@ -42,6 +45,9 @@ let desktopStatsTimer: ReturnType<typeof setInterval> | undefined
 let desktopResizeObserver: ResizeObserver | undefined
 let desktopAutoResizeTimer: ReturnType<typeof setTimeout> | undefined
 let desktopAutoResizePendingSize: { width: number; height: number } | null = null
+let desktopRestorePromise: Promise<void> | null = null
+let desktopRestorePending = false
+let desktopFitBeforeFullscreen: boolean | null = null
 const desktopClient = ref<any>(null)
 const desktopStatus = ref<Json | null>(null)
 const desktopConnecting = ref(false)
@@ -166,12 +172,50 @@ function stopResourcePolling() {
   if (resourceTimer) clearInterval(resourceTimer)
   resourceTimer = undefined
 }
+function updateDesktopPixelRatio() {
+  desktopDevicePixelRatio.value = normalizeDesktopPixelRatio(
+    typeof window === 'undefined' ? 1 : window.devicePixelRatio,
+  )
+}
 function handleDesktopFullscreenChange() {
-  desktopFullscreenActive.value = Boolean(document.fullscreenElement)
+  const active = document.fullscreenElement === desktopStage.value
+  if (active && !desktopFullscreenActive.value) {
+    desktopFitBeforeFullscreen = desktopFit.value
+    desktopFit.value = true
+    if (desktopClient.value) desktopClient.value.scaleViewport = true
+  } else if (!active && desktopFullscreenActive.value) {
+    const restoreFit = desktopFitBeforeFullscreen
+    desktopFitBeforeFullscreen = null
+    const fit = desktopResizeMode.value === 'sync' ? true : (restoreFit ?? desktopFit.value)
+    desktopFit.value = fit
+    if (desktopClient.value) desktopClient.value.scaleViewport = fit
+  }
+  desktopFullscreenActive.value = active
+  updateDesktopPixelRatio()
 }
 function handleDesktopWindowResize() {
+  updateDesktopPixelRatio()
   const viewport = desktopViewport.value
   if (viewport) scheduleDesktopAutoResize(viewport.clientWidth, viewport.clientHeight)
+}
+function handleDesktopPageHide() {
+  const original = desktopSyncOriginalResolution.value
+  const managed = desktopLastManagedResolution.value
+  const current = String(desktopDisplayInfo.value?.current ?? '')
+  if (!token.value || !shouldRestoreDesktopResolution(original, managed, current)) return
+  try {
+    void fetch('/api/v1/desktop/display', {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        Authorization: 'Bearer ' + token.value,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ resolution: original, expected_current: managed }),
+    }).catch(() => undefined)
+  } catch {
+    // The browser may already be shutting down; controlled disconnect also attempts restoration.
+  }
 }
 watch(desktopViewport, (element, previous) => {
   if (previous) desktopResizeObserver?.unobserve(previous)
@@ -185,8 +229,10 @@ watch(desktopViewport, (element, previous) => {
   }
 }, { flush: 'post' })
 onMounted(() => {
+  updateDesktopPixelRatio()
   document.addEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.addEventListener('resize', handleDesktopWindowResize, { passive: true })
+  window.addEventListener('pagehide', handleDesktopPageHide)
   if (typeof ResizeObserver !== 'undefined') {
     desktopResizeObserver = new ResizeObserver(entries => {
       const entry = entries[entries.length - 1]
@@ -198,6 +244,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.removeEventListener('resize', handleDesktopWindowResize)
+  window.removeEventListener('pagehide', handleDesktopPageHide)
   desktopResizeObserver?.disconnect()
   desktopResizeObserver = undefined
   clearDesktopAutoResize()
@@ -233,6 +280,58 @@ async function loadData() {
     loading.value = false
   }
 }
+function clearDesktopSyncSnapshot() {
+  desktopSyncOriginalResolution.value = null
+  desktopLastManagedResolution.value = null
+}
+async function restoreDesktopSyncResolution(reason: string) {
+  if (desktopRestorePromise) return desktopRestorePromise
+  const original = desktopSyncOriginalResolution.value
+  const managed = desktopLastManagedResolution.value
+  if (!original || !managed) return
+  if (desktopResolutionLoading.value) {
+    desktopRestorePending = true
+    return
+  }
+
+  desktopRestorePromise = (async () => {
+    desktopResolutionLoading.value = true
+    try {
+      const restored = await api('/api/v1/desktop/display', {
+        method: 'POST',
+        body: JSON.stringify({ resolution: original, expected_current: managed }),
+      }) as Json
+      desktopDisplayInfo.value = restored
+      const actual = String(restored.current ?? '')
+      desktopResolution.value = (restored.available_modes ?? []).includes(actual) ? actual : ''
+      desktopFramebufferSize.value = actual ? actual.replace('x', ' × ') : '未知'
+      if (restored.changed === false && restored.reason === 'already_at_target') {
+        desktopResizeModeStatus.value = '原始桌面分辨率已经恢复，无需再次修改。'
+        clearDesktopSyncSnapshot()
+        return
+      }
+      if (restored.changed === false && restored.reason === 'current_resolution_changed') {
+        desktopResizeModeStatus.value = '检测到分辨率已被其他操作更改，未覆盖当前设置。'
+        clearDesktopSyncSnapshot()
+        return
+      }
+      if (actual !== original) throw new Error('显示服务未确认恢复到原始分辨率')
+      desktopResizeModeStatus.value = reason + '，已恢复原始分辨率 ' + actual.replace('x', ' × ')
+      clearDesktopSyncSnapshot()
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '未知错误'
+      desktopResizeModeStatus.value = reason + '，原始分辨率恢复失败：' + message
+    } finally {
+      desktopResolutionLoading.value = false
+      desktopRestorePromise = null
+      if (desktopRestorePending) {
+        desktopRestorePending = false
+        void restoreDesktopSyncResolution('桌面连接结束')
+      }
+    }
+  })()
+  return desktopRestorePromise
+}
 function clearDesktopAutoResize() {
   if (desktopAutoResizeTimer) clearTimeout(desktopAutoResizeTimer)
   desktopAutoResizeTimer = undefined
@@ -258,6 +357,7 @@ function scheduleDesktopAutoResize(width: number, height: number) {
       desktopDisplayInfo.value?.available_modes,
       size.width,
       size.height,
+      desktopDevicePixelRatio.value,
     )
     if (!target) {
       desktopResizeModeStatus.value = '无法根据当前窗口尺寸和显示器模式计算合适分辨率。'
@@ -266,22 +366,50 @@ function scheduleDesktopAutoResize(width: number, height: number) {
     const current = String(desktopDisplayInfo.value?.current ?? '')
     if (target === current) {
       desktopResizeModeStatus.value = '已匹配当前窗口 · ' + target.replace('x', ' × ')
+        + ' · DPR ' + desktopDevicePixelRatio.value.toFixed(2) + '×'
       return
     }
     void applyDesktopResolution(target, true)
   }, 550)
 }
-function setDesktopResizeMode(mode: 'scale' | 'sync') {
-  if (!desktopConnected.value || desktopResolutionLoading.value) return
-  desktopResizeMode.value = mode
+async function setDesktopResizeMode(mode: 'scale' | 'sync') {
+  if (!desktopConnected.value || desktopResolutionLoading.value || (mode === desktopResizeMode.value && !(mode === 'scale' && desktopSyncOriginalResolution.value))) return
   clearDesktopAutoResize()
   if (mode === 'scale') {
-    desktopResizeModeStatus.value = '保持 Linux 桌面原有分辨率，仅在浏览器内缩放画面。'
+    const hadSnapshot = Boolean(desktopSyncOriginalResolution.value)
+    desktopResizeMode.value = 'scale'
+    if (hadSnapshot) {
+      await restoreDesktopSyncResolution('已退出分辨率同步')
+    } else {
+      desktopResizeModeStatus.value = '保持 Linux 桌面原有分辨率，仅在浏览器内缩放画面。'
+    }
     return
   }
+
+  if (desktopSyncOriginalResolution.value) {
+    await restoreDesktopSyncResolution('重新启用同步前')
+    if (desktopSyncOriginalResolution.value) {
+      desktopResizeModeStatus.value = '上一次分辨率恢复尚未完成，暂不重新开启同步。'
+      return
+    }
+  }
+  await loadDesktopDisplay()
+  const current = String(desktopDisplayInfo.value?.current ?? '')
+  const modes = desktopDisplayInfo.value?.available_modes ?? []
+  if (!desktopDisplayInfo.value?.available || !current || !modes.includes(current)) {
+    desktopResizeModeStatus.value = '当前桌面分辨率无法安全记录，未开启自动同步。'
+    return
+  }
+
+  desktopSyncOriginalResolution.value = current
+  desktopLastManagedResolution.value = current
+  desktopResizeMode.value = 'sync'
   desktopFit.value = true
+  if (desktopFullscreenActive.value) desktopFitBeforeFullscreen = true
   if (desktopClient.value) desktopClient.value.scaleViewport = true
-  desktopResizeModeStatus.value = '同步模式已开启；窗口尺寸稳定后自动选择最合适的真实分辨率。'
+  updateDesktopPixelRatio()
+  desktopResizeModeStatus.value = '同步模式已开启；按设备像素比 ' + desktopDevicePixelRatio.value.toFixed(2)
+    + '× 计算目标分辨率，窗口稳定后自动调整。'
   const viewport = desktopViewport.value
   if (viewport) scheduleDesktopAutoResize(viewport.clientWidth, viewport.clientHeight)
 }
@@ -376,6 +504,8 @@ async function connectDesktop() {
       desktopConnected.value = false
       desktopConnecting.value = false
       clearDesktopAutoResize()
+      desktopResizeMode.value = 'scale'
+      if (desktopSyncOriginalResolution.value) void restoreDesktopSyncResolution('桌面连接中断')
       desktopNeedsPassword.value = false
       desktopPassword.value = ''
       desktopFramebufferSize.value = '未连接'
@@ -422,6 +552,8 @@ async function connectDesktop() {
 function disconnectDesktop() {
   const client = desktopClient.value
   clearDesktopAutoResize()
+  desktopResizeMode.value = 'scale'
+  if (desktopSyncOriginalResolution.value) void restoreDesktopSyncResolution('正在断开桌面连接')
   if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
   desktopConnectTimer = undefined
   desktopClient.value = null
@@ -459,7 +591,9 @@ async function desktopFullscreen() {
   }
 }
 function toggleDesktopFit() {
+  if (desktopResizeMode.value === 'sync') return
   desktopFit.value = !desktopFit.value
+  if (desktopFullscreenActive.value) desktopFitBeforeFullscreen = desktopFit.value
   if (desktopClient.value) desktopClient.value.scaleViewport = desktopFit.value
 }
 function applyDesktopEncoding() {
@@ -534,6 +668,7 @@ async function applyDesktopResolution(value: string, automatic = false) {
   if (automatic && desktopResizeMode.value !== 'sync') return
   if (!automatic) clearDesktopAutoResize()
   if (value === String(desktopDisplayInfo.value?.current ?? '')) return
+  if (!automatic && desktopResizeMode.value === 'scale') clearDesktopSyncSnapshot()
 
   desktopResolutionLoading.value = true
   if (automatic) {
@@ -549,6 +684,7 @@ async function applyDesktopResolution(value: string, automatic = false) {
     const current = String(desktopDisplayInfo.value.current ?? value)
     desktopResolution.value = current
     desktopFramebufferSize.value = current.replace('x', ' × ')
+    if (desktopSyncOriginalResolution.value) desktopLastManagedResolution.value = current
     if (automatic) {
       desktopResizeModeStatus.value = '已根据窗口大小同步为 ' + current.replace('x', ' × ')
     } else {
@@ -566,6 +702,11 @@ async function applyDesktopResolution(value: string, automatic = false) {
     await loadDesktopDisplay()
   } finally {
     desktopResolutionLoading.value = false
+    if (desktopRestorePending) {
+      desktopRestorePending = false
+      void restoreDesktopSyncResolution('桌面连接结束')
+      return
+    }
     if (desktopResizeMode.value === 'sync' && desktopAutoResizePendingSize) {
       const pending = desktopAutoResizePendingSize
       desktopAutoResizePendingSize = null
@@ -675,7 +816,7 @@ function selectPage(id: Page) {
                     <el-button :disabled="!desktopConnected || !remoteClipboardText" @click="copyRemoteClipboard">复制远程剪贴板</el-button>
                     <el-button :disabled="!desktopConnected" @click="sendLocalClipboard">发送本机剪贴板</el-button>
                     <el-button :disabled="!desktopConnected" @click="saveDesktopScreenshot">截图</el-button>
-                    <el-button :disabled="!desktopConnected" @click="toggleDesktopFit">{{ desktopFit ? '原始尺寸' : '适应窗口' }}</el-button>
+                    <el-button :disabled="!desktopConnected || desktopResizeMode === 'sync'" @click="toggleDesktopFit">{{ desktopFit ? '原始尺寸' : '适应窗口' }}</el-button>
                     <el-button :disabled="!desktopConnected" @click="desktopFullscreen">{{ desktopFullscreenActive ? '退出全屏' : '全屏' }}</el-button>
                     <el-button v-if="desktopConnected" type="danger" plain @click="disconnectDesktop">断开</el-button>
                   </div>
@@ -706,14 +847,14 @@ function selectPage(id: Page) {
                   <div class="desktop-resize-mode">
                     <div class="desktop-resize-mode-heading">
                       <b>窗口适配策略</b>
-                      <span>{{ desktopResizeMode === 'sync' ? '自动匹配真实显示分辨率' : '仅缩放画面，不修改 Linux 分辨率' }}</span>
+                      <span>{{ desktopResizeMode === 'sync' ? '按 DPR ' + desktopDevicePixelRatio.toFixed(2) + '× 匹配真实分辨率' : '仅缩放画面，不修改 Linux 分辨率' }}</span>
                     </div>
                     <div class="desktop-profile-row">
                       <el-button size="small" :disabled="desktopResolutionLoading" :type="desktopResizeMode === 'scale' ? 'primary' : 'default'" @click="setDesktopResizeMode('scale')">智能缩放</el-button>
                       <el-button size="small" :disabled="desktopResolutionLoading || !(desktopDisplayInfo?.available_modes?.length)" :type="desktopResizeMode === 'sync' ? 'primary' : 'default'" @click="setDesktopResizeMode('sync')">同步远程分辨率</el-button>
                     </div>
                     <p class="desktop-resize-mode-status">{{ desktopResizeModeStatus }}</p>
-                    <p class="desktop-resize-mode-warning">同步模式会修改这台 Linux 的真实桌面分辨率，同一桌面的其他本地用户也会受到影响。窗口尺寸稳定 550 毫秒后才会执行切换。</p>
+                    <p class="desktop-resize-mode-warning">同步模式会修改 Linux 的真实桌面分辨率，同一桌面的其他用户也会受到影响；退出同步或断开连接时会尝试恢复原始分辨率。若检测到其他操作已修改分辨率，则不会覆盖。窗口稳定 550 毫秒后执行调整。</p>
                   </div>
                 </section>
                 <section class="desktop-tuning-group">
