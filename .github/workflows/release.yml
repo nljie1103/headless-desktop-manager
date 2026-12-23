@@ -17,12 +17,32 @@ jobs:
           test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
           python3 scripts/validate-public-release.py
           bash tests/run.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Validate Web API and updater contracts
+        run: |
+          python -m pip install -r web/backend/requirements.txt
+          cd web/backend
+          python -m unittest discover -s tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+      - name: Build and test Web Console
+        working-directory: web/frontend
+        run: |
+          npm ci
+          npm run test:sizing
+          npm run build
+          test -s dist/index.html
       - name: Build release bundle
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/headless-desktop-manager
-          tar --exclude=.git --exclude=dist --exclude='__pycache__' --exclude='*.pyc' -cf - . | tar -xf - -C dist/headless-desktop-manager
+          tar --exclude=.git --exclude=./dist --exclude=node_modules --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . | tar -xf - -C dist/headless-desktop-manager
           tar -czf "hdm-${GITHUB_REF_NAME}.tar.gz" -C dist headless-desktop-manager
           sha256sum "hdm-${GITHUB_REF_NAME}.tar.gz" install.sh > SHA256SUMS
       - name: Publish release with user-facing title and notes

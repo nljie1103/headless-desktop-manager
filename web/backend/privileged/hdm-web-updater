@@ -1,0 +1,268 @@
+#!/usr/bin/python3
+"""Narrow root helper for HDM Web Console release updates.
+
+Only fixed operations are accepted. No caller-controlled command, path, tag,
+URL, environment, or package arguments are forwarded to the HDM engine.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HDM = Path("/usr/local/bin/hdm")
+STATE_DIR = Path("/var/lib/hdm")
+LOG_DIR = Path("/var/log/hdm")
+LOCK = Path("/opt/hdm/.update.lock")
+STATE = STATE_DIR / "web-updater.json"
+LOG = LOG_DIR / "web-updater.log"
+MAX_LOG_BYTES = 2 * 1024 * 1024
+
+
+def fail(message: str, code: int = 1) -> int:
+    print(message, file=sys.stderr)
+    return code
+
+
+def validate_install() -> None:
+    if Path("/opt/hdm").is_symlink() or Path("/opt/hdm/releases").is_symlink():
+        raise RuntimeError("HDM release root and releases directory must not be symlinks")
+    if not Path("/opt/hdm").is_dir() or not Path("/opt/hdm/releases").is_dir():
+        raise RuntimeError("HDM managed release directories are unavailable")
+    if not (HDM.is_symlink() and os.readlink(HDM) == "/opt/hdm/current/hdm.sh"):
+        raise RuntimeError("HDM executable is not the expected managed symlink")
+    current = Path("/opt/hdm/current")
+    if not current.is_symlink():
+        raise RuntimeError("HDM current release is not a symlink")
+    target = current.resolve(strict=True)
+    if not target.is_relative_to(Path("/opt/hdm/releases")):
+        raise RuntimeError("HDM current release resolves outside the managed release directory")
+    for path in (Path("/opt/hdm"), Path("/opt/hdm/releases"), HDM, current, target, target / "hdm.sh"):
+        st = path.lstat() if path.is_symlink() else path.stat()
+        if st.st_uid != 0:
+            raise RuntimeError(f"unsafe owner: {path}")
+        if not path.is_symlink() and st.st_mode & 0o022:
+            raise RuntimeError(f"unsafe writable permissions: {path}")
+    if not (target / "VERSION").is_file():
+        raise RuntimeError("current HDM VERSION file is missing")
+
+
+def read_state() -> dict:
+    try:
+        data = json.loads(STATE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {"status": "idle", "updated_at": None, "message": "No update has been run."}
+
+
+def version_tuple(value: str):
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def list_versions() -> dict:
+    current = Path("/opt/hdm/current").resolve(strict=True)
+    current_version = (current / "VERSION").read_text(encoding="utf-8").strip()
+    versions = []
+    for path in Path("/opt/hdm/releases").iterdir():
+        if not path.is_dir() or path.is_symlink() or not version_tuple(path.name):
+            continue
+        version_file = path / "VERSION"
+        script = path / "hdm.sh"
+        if not version_file.is_file() or not script.is_file():
+            continue
+        version = version_file.read_text(encoding="utf-8").strip()
+        if version_tuple(version) is None or path.name != "v" + version:
+            continue
+        versions.append({
+            "version": version,
+            "tag": path.name,
+            "current": path.resolve() == current,
+        })
+    versions.sort(key=lambda item: version_tuple(item["version"]), reverse=True)
+    return {"current_version": current_version, "versions": versions}
+
+
+def status() -> int:
+    data = read_state()
+    if data.get("status") == "running":
+        try:
+            with LOCK.open("a", encoding="utf-8") as lock:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    data.update({
+                        "status": "failed",
+                        "updated_at": int(time.time()),
+                        "exit_code": 125,
+                        "message": "The updater stopped before recording completion; inspect the preserved log and active release.",
+                    })
+                    STATE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                    os.chmod(STATE, 0o600)
+        except OSError:
+            pass
+    try:
+        data.update(list_versions())
+    except (OSError, RuntimeError):
+        data.setdefault("versions", [])
+    if LOG.is_file():
+        data["log_tail"] = LOG.read_text(encoding="utf-8", errors="replace")[-12000:]
+    else:
+        data["log_tail"] = ""
+    print(json.dumps(data, ensure_ascii=False))
+    return 0
+
+
+def rollback_previous() -> int:
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with LOCK.open("a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return fail("Another HDM update is already running.", 3)
+        validate_install()
+        state = {
+            "status": "running",
+            "started_at": int(time.time()),
+            "updated_at": int(time.time()),
+            "message": "Rolling back to the previous installed HDM release.",
+        }
+        STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.chmod(STATE, 0o600)
+        inventory = list_versions()
+        current_version = inventory["current_version"]
+        current_tuple = version_tuple(current_version)
+        candidates = [
+            item for item in inventory["versions"]
+            if not item["current"] and version_tuple(item["version"]) < current_tuple
+        ]
+        if not candidates:
+            return fail("No previous installed HDM release is available.")
+        previous = candidates[0]
+        target = Path("/opt/hdm/releases") / previous["tag"]
+        for path in (target, target / "hdm.sh", target / "install.sh"):
+            st = path.stat()
+            if st.st_uid != 0 or st.st_mode & 0o022:
+                return fail(f"Unsafe previous release permissions: {path}")
+        if subprocess.run(["bash", "-n", str(target / "hdm.sh")], check=False).returncode != 0:
+            return fail("Previous release failed the shell syntax check.")
+        temp_link = Path("/opt/hdm") / f".current.rollback.{os.getpid()}"
+        try:
+            temp_link.unlink(missing_ok=True)
+            temp_link.symlink_to(target)
+            os.replace(temp_link, "/opt/hdm/current")
+        finally:
+            temp_link.unlink(missing_ok=True)
+        state = {
+            "status": "success",
+            "started_at": int(time.time()),
+            "updated_at": int(time.time()),
+            "message": f"Rolled back from v{current_version} to v{previous['version']}.",
+            "rollback_from": current_version,
+            "rollback_to": previous["version"],
+        }
+        STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.chmod(STATE, 0o600)
+        print(json.dumps(state, ensure_ascii=False))
+        return 0
+
+
+def install_release() -> int:
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(STATE_DIR, 0o700)
+    os.chmod(LOG_DIR, 0o700)
+    with LOCK.open("a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return fail("Another HDM Web update is already running.", 3)
+        validate_install()
+        if LOG.exists() and LOG.stat().st_size > MAX_LOG_BYTES:
+            LOG.write_text(LOG.read_text(encoding="utf-8", errors="replace")[-MAX_LOG_BYTES // 2:], encoding="utf-8")
+        state = {
+            "status": "running",
+            "started_at": int(time.time()),
+            "updated_at": int(time.time()),
+            "message": "Installing the latest stable GitHub Release.",
+        }
+        STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.chmod(STATE, 0o600)
+        env = {
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": "/root",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "HDM_QUICK_APPROVED": "1",
+            "HDM_NO_PROGRESS": "1",
+            "HDM_UPDATE_LOCK_HELD": "1",
+        }
+        with LOG.open("a", encoding="utf-8") as output:
+            os.chmod(LOG, 0o600)
+            output.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] Starting stable release update.\n")
+            output.flush()
+            try:
+                result = subprocess.run(
+                    [str(HDM), "--update-release"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    cwd="/",
+                    timeout=600,
+                    check=False,
+                )
+                final = {
+                    **state,
+                    "status": "success" if result.returncode == 0 else "failed",
+                    "exit_code": result.returncode,
+                    "updated_at": int(time.time()),
+                    "message": "Update completed." if result.returncode == 0 else "Update failed; the previous release remains active unless the log reports otherwise.",
+                }
+            except subprocess.TimeoutExpired:
+                final = {
+                    **state, "status": "failed", "exit_code": 124,
+                    "updated_at": int(time.time()), "message": "Update timed out after 10 minutes.",
+                }
+            except OSError as exc:
+                final = {
+                    **state, "status": "failed", "exit_code": 1,
+                    "updated_at": int(time.time()), "message": f"Could not start updater: {exc.__class__.__name__}.",
+                }
+        STATE.write_text(json.dumps(final, ensure_ascii=False), encoding="utf-8")
+        os.chmod(STATE, 0o600)
+        print(json.dumps(final, ensure_ascii=False))
+        return 0 if final["status"] == "success" else 1
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        return fail("This helper must be invoked through its restricted sudo rule.")
+    if len(sys.argv) != 2:
+        return fail("Usage: hdm-web-updater {status|versions|install-release|rollback-previous}", 2)
+    operation = sys.argv[1]
+    try:
+        if operation == "status":
+            return status()
+        if operation == "versions":
+            print(json.dumps(list_versions(), ensure_ascii=False))
+            return 0
+        if operation == "install-release":
+            return install_release()
+        if operation == "rollback-previous":
+            return rollback_previous()
+        return fail("Unsupported operation.", 2)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return fail(f"Updater safety check failed: {exc}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

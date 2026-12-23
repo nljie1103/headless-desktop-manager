@@ -36,12 +36,14 @@ Vite serves the frontend on 127.0.0.1:5173 and proxies /api to the local backend
 
 For local repository development, web/backend/dev/hdm wraps the repository's current hdm.sh. It is not a production install entrypoint.
 
-## Not implemented in this milestone
+## Online updates
 
-- Privileged agent or general system write operations. The only write operation in this milestone is the fixed, unprivileged XRandR display-mode switch.
-- Install, update, uninstall, or service-control API.
-- Task execution and persistence.
-- Production installer / systemd service / reverse-proxy configuration.
-- Public listener, user management, or browser token persistence.
+The maintenance sidebar includes a stable-release updater. It reads the latest non-draft, non-prerelease GitHub Release, requires the exact HDM asset name and a GitHub SHA256 digest, and delegates installation to the existing archive verifier and atomic release switch. The page displays release notes, asset size, digest, task log, installed versions and a rollback-to-previous-version action. It does not install development-branch previews and does not automatically restart the Web API.
 
-These are separate security milestones. Do not add arbitrary shell execution as a shortcut.
+The API must remain unprivileged. To enable updates, run the following once from the repository root as root, replacing WEB_SERVICE_ACCOUNT with the actual account running Uvicorn:
+
+    sudo bash web/install-updater-agent.sh WEB_SERVICE_ACCOUNT
+
+This installs a root-owned fixed-operation helper and a sudoers rule limited to status, versions, install-release, and rollback-previous. The helper accepts no arbitrary shell command, path, tag, URL, or environment input. Do not grant the Web API account general sudo access. If the helper is not provisioned, update metadata can still be inspected but installation and rollback are unavailable.
+
+After updating HDM, restart the Web API process through its normal service supervisor to load the newly installed code and frontend bundle. The updater deliberately does not guess or restart a service name.

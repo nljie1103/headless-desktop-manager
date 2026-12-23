@@ -70,6 +70,8 @@ class ApiContractTests(unittest.TestCase):
         app.state.desktop_display_lock = asyncio.Lock()
         app.state.desktop_display = Mock(wraps=FakeDisplayController())
         app.state.desktop_traffic = DesktopTrafficController()
+        app.state.update_lock = asyncio.Lock()
+        app.state.update_task = None
         novnc = Path(self.tmp.name) / "novnc"
         (novnc / "core").mkdir(parents=True)
         (novnc / "core" / "rfb.js").write_text("// test asset")
@@ -201,6 +203,55 @@ class ApiContractTests(unittest.TestCase):
         })):
             response = self.client.post("/api/v1/desktop/session", headers=self.headers)
         self.assertEqual(response.status_code, 503)
+
+
+    def test_update_metadata_requires_bearer_and_returns_stable_release(self):
+        from unittest.mock import patch
+        self.assertEqual(self.client.get("/api/v1/update").status_code, 401)
+        payload = {
+            "current_version": "5.5.0", "latest_version": "5.6.0",
+            "tag": "v5.6.0", "update_available": True,
+            "release_name": "HDM Web updater", "release_notes": "- online update",
+            "published_at": "2026-12-23T00:00:00Z", "asset_name": "hdm-v5.6.0.tar.gz",
+            "asset_size": 1234, "sha256": "a" * 64,
+            "integrity": "GitHub Release asset SHA256", "channel": "stable",
+        }
+        with patch("hdm_web.main.latest_release", return_value=payload):
+            response = self.client.get("/api/v1/update", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["update_available"])
+        self.assertEqual(response.json()["channel"], "stable")
+
+    def test_update_task_status_requires_bearer(self):
+        from unittest.mock import patch
+        self.assertEqual(self.client.get("/api/v1/update/task").status_code, 401)
+        with patch("hdm_web.main.privileged_status", return_value={"status": "idle", "log_tail": ""}):
+            response = self.client.get("/api/v1/update/task", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "idle")
+
+    def test_update_install_requires_explicit_confirmation_and_is_authenticated(self):
+        self.assertEqual(self.client.post("/api/v1/update/install", json={"confirm": True}).status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/update/install", headers=self.headers, json={"confirm": False}).status_code, 422)
+        self.assertEqual(self.client.post("/api/v1/update/install", headers=self.headers, json={"confirm": True, "command": "id"}).status_code, 422)
+
+    def test_update_rollback_requires_explicit_confirmation_and_uses_fixed_operation(self):
+        from unittest.mock import patch
+        self.assertEqual(self.client.post("/api/v1/update/rollback", json={"confirm": True}).status_code, 401)
+        with patch("hdm_web.main.privileged_status", return_value={"status": "idle"}), patch(
+            "hdm_web.main.start_rollback", return_value={"status": "success"}
+        ):
+            response = self.client.post("/api/v1/update/rollback", headers=self.headers, json={"confirm": True})
+        self.assertEqual(response.status_code, 202)
+
+    def test_update_install_uses_only_the_fixed_privileged_operation(self):
+        from unittest.mock import patch
+        with patch("hdm_web.main.privileged_status", return_value={"status": "idle"}), patch(
+            "hdm_web.main.start_install", return_value={"status": "success"}
+        ):
+            response = self.client.post("/api/v1/update/install", headers=self.headers, json={"confirm": True})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["status"], "starting")
 
     def test_desktop_websocket_rejects_missing_or_invalid_ticket(self):
         with self.assertRaises(WebSocketDisconnect):

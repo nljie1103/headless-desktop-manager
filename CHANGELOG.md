@@ -1,3 +1,11 @@
+## v5.6.0 — Web 控制台安全在线更新（2026-12-23）
+
+- 维护侧栏新增正式版在线更新页面，展示当前/最新版本、Release 说明、资产大小与 SHA256。
+- 复用现有 Release 资产摘要校验、归档安全验证和原子版本切换；旧版本保留并支持回滚到上一已安装版本。
+- 新增固定操作的 root 更新代理和精确 sudoers 授权；Web API 继续以非 root 运行，不开放任意命令、路径、标签或下载 URL。
+- 更新任务持久化状态与有界日志，支持任务状态查询；更新不擅自重启 Web API 或桌面服务。
+- Release 工作流增加 Web API 契约测试、前端测试及生产构建，确保正式包包含已构建的控制台资源。
+
 ## [Unreleased] - Web Console 浏览器远程桌面
 
 - 新增 noVNC 同源静态资源入口和 loopback-only VNC TCP 到 WebSocket 桥接。
@@ -23,11 +31,11 @@
 
 ## Unreleased — Web Console 基础架构
 
-- 新增 Vue 3 + TypeScript 浏览器控制台基础界面，包含主机总览、桌面与显示、RustDesk、诊断和任务中心导航；当前任务中心明确标记为规划中。
+- 新增 Vue 3 + TypeScript 浏览器控制台基础界面，包含主机总览、桌面与显示、RustDesk、诊断、任务中心和在线更新导航。
 - 新增 FastAPI 只读 API，复用现有 HDM 状态、诊断和七节点依赖链 JSON，不通过菜单编号调用 Shell。
 - Web API 强制非 root 运行、私有 Bearer Token、只读命令白名单、超时和输出上限；不提供任意命令或系统写操作接口。
 - 现有状态 JSON 增加 CPU Load Average、内存、根分区和系统运行时间快照；不将 Load Average 误称为 CPU 使用率。
-- 增加 Web API 安全契约测试、前端类型检查与生产构建 CI。Web 尚未集成安装器、systemd 服务、反向代理或特权操作代理。
+- 增加 Web API 安全契约测试、前端类型检查与生产构建 CI；在线更新特权代理需按 Web 服务账户单独安装，不赋予通用 sudo 权限。
 
 ## v5.5.0 — 独立设置 RustDesk 中继端口（2026-12-07）
 

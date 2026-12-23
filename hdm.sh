@@ -72,6 +72,7 @@ HELP
   --software-json) python3 -B "$HDM_ROOT/modules/diagnostics/software_json.py"; exit $?;;
   --check-update) hdm_update_check; exit $?;;
   --update-preview|--update-main) hdm_update_preview_install; exit $?;;
+  --update-release) hdm_update_install latest; exit $?;;
   --confirm-display) hdm_recovery_confirm; exit $?;;
   --rollback-pending) hdm_recovery_rollback_pending; exit $?;;
   '') hdm_menu root; exit 0;;
