@@ -52,7 +52,7 @@ output=$(bash "$ROOT/hdm.sh" --rustdesk-permissions)
 for name in etc state cache log; do [[ ! -e $TMP/$name ]]; done
 # Main menu displays detection summary immediately, without modifying system.
 output=$(printf '0\n' | bash "$ROOT/hdm.sh")
-[[ $output == *'显示'* && $output == *'桌面'* && $output != *'快速入口'* && $output != *'建议：'* ]]
+[[ $output == *'HDM Headless Desktop Manager'* && $output == *'1. 安装 HDM'* && $output != *'快速入口'* && $output != *'建议：'* ]]
 # A graphical session is not automatically a GNOME session. Regression for
 # containers that run an active XFCE/X11 desktop while GDM3 is absent or active.
 mkdir -p "$TMP/bin"

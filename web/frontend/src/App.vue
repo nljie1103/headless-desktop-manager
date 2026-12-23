@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { chooseDesktopResolution, normalizeDesktopPixelRatio, shouldRestoreDesktopResolution } from './desktopSizing'
 
 type Json = Record<string, any>
-type Page = 'overview' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks' | 'updates'
+type Page = 'overview' | 'desktop-env' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks' | 'updates'
 
 const page = ref<Page>('overview')
 const token = ref('')
@@ -66,6 +66,9 @@ const desktopPassword = ref('')
 const desktopName = ref('Linux Desktop')
 let desktopConnectTimer: ReturnType<typeof setTimeout> | undefined
 const chain = ref<Json | Json[] | null>(null)
+const desktopInventory = ref<Json | null>(null)
+const desktopInventoryLoading = ref(false)
+const desktopInventoryError = ref('')
 const liveResources = ref<Json | null>(null)
 const resourceHistory = ref<number[]>([])
 let resourceTimer: ReturnType<typeof setInterval> | undefined
@@ -73,7 +76,8 @@ const lastUpdated = ref('')
 
 const nav = [
   { id: 'overview', label: '总览', icon: '◫', group: '工作台' },
-  { id: 'desktop', label: '桌面与显示', icon: '▣', group: '系统管理' },
+  { id: 'desktop-env', label: '桌面环境', icon: '▧', group: '系统管理' },
+  { id: 'desktop', label: '远程桌面', icon: '▣', group: '系统管理' },
   { id: 'software', label: '软件中心', icon: '▦', group: '系统管理' },
   { id: 'rustdesk', label: '远程访问', icon: '⌁', group: '系统管理' },
   { id: 'diagnosis', label: '诊断中心', icon: '⌕', group: '维护' },
@@ -842,12 +846,25 @@ async function installLatestRelease() {
     updateInstalling.value = false
   }
 }
+async function loadDesktopInventory() {
+  if (!connected.value) return
+  desktopInventoryLoading.value = true
+  desktopInventoryError.value = ''
+  try {
+    desktopInventory.value = await api('/api/v1/system/desktop-environments') as Json
+  } catch (e) {
+    desktopInventoryError.value = e instanceof Error ? e.message : '桌面环境检测失败。'
+  } finally {
+    desktopInventoryLoading.value = false
+  }
+}
 function selectPage(id: Page) {
   if (page.value === 'desktop' && id !== 'desktop') disconnectDesktop()
   page.value = id
   if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
   if (id === 'software' && !software.value && connected.value) void loadSoftware()
   if (id === 'desktop') void loadDesktopStatus()
+  if (id === 'desktop-env') void loadDesktopInventory()
   if (id === 'updates' && connected.value) { void loadUpdateInfo(); void refreshUpdateTask() }
 }
 </script>
@@ -869,7 +886,7 @@ function selectPage(id: Page) {
     <main class="main">
       <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><div class="avatar">HD</div></div></header>
       <section class="content">
-        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
+        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
         <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>连接到 HDM 主机</h2><p>输入在服务器上安全配置的 Web API 访问令牌。令牌仅保存在当前页面内存中。</p></div><div class="connect-form"><el-input v-model="token" type="password" show-password placeholder="HDM Web access token" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">连接主机</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
 
@@ -904,6 +921,53 @@ function selectPage(id: Page) {
           </template>
 
           <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor，只读展示</p></div></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
+
+          <template v-else-if="page === 'desktop-env'">
+            <section class="panel full-panel">
+              <div class="panel-heading">
+                <div><h3>桌面环境检测</h3><p>只读识别已安装的软件包和系统提供的会话入口，不会修改当前桌面。</p></div>
+                <el-button :loading="desktopInventoryLoading" @click="loadDesktopInventory">重新检测</el-button>
+              </div>
+              <div v-if="desktopInventoryError" class="error-banner">{{ desktopInventoryError }}</div>
+              <div v-if="desktopInventory" class="desktop-inventory-grid">
+                <article v-for="env in desktopInventory.environments" :key="env.name" class="desktop-env-card">
+                  <div class="desktop-env-card-top"><b>{{ env.name }}</b><span class="status-pill" :class="env.installed ? 'good' : 'muted'">{{ env.installed ? '已安装' : '未检测到' }}</span></div>
+                  <small>{{ env.evidence_packages.length ? '检测依据：' + env.evidence_packages.join('、') : '未发现对应核心软件包' }}</small>
+                </article>
+              </div>
+              <div v-else-if="!desktopInventoryLoading" class="empty-state">尚未读取桌面环境清单。</div>
+              <div v-if="desktopInventory" class="desktop-session-columns">
+                <div class="desktop-session-card"><b>Xorg 会话入口</b><div v-for="session in desktopInventory.sessions.Xorg" :key="session.id" class="desktop-session-row">{{ session.name }} <small>{{ session.id }}</small></div><small v-if="!desktopInventory.sessions.Xorg.length">未检测到 .desktop 会话文件</small></div>
+                <div class="desktop-session-card"><b>Wayland 会话入口</b><div v-for="session in desktopInventory.sessions.Wayland" :key="session.id" class="desktop-session-row">{{ session.name }} <small>{{ session.id }}</small></div><small v-if="!desktopInventory.sessions.Wayland.length">未检测到 .desktop 会话文件</small></div>
+              </div>
+              <div v-if="desktopInventory" class="desktop-session-columns">
+                <div class="desktop-session-card">
+                  <b>当前图形登录管理器</b>
+                  <div class="desktop-session-row"><span>{{ desktopInventory.display_manager.service }}</span><small>{{ desktopInventory.display_manager.state }} / {{ desktopInventory.display_manager.substate }}</small></div>
+                </div>
+                <div class="desktop-session-card">
+                  <b>正在运行的图形会话</b>
+                  <template v-if="desktopInventory.active_graphical_sessions.items.length">
+                    <div v-for="session in desktopInventory.active_graphical_sessions.items" :key="session.session_id" class="desktop-session-row">
+                      <span>{{ session.user || '用户' }} · {{ session.protocol }}</span><small>{{ session.display || session.seat || '显示信息未知' }} · {{ session.state }}</small>
+                    </div>
+                  </template>
+                  <small v-else>{{ desktopInventory.active_graphical_sessions.available ? '未检测到活动的 Xorg / Wayland 用户会话' : desktopInventory.active_graphical_sessions.reason }}</small>
+                  <small v-if="desktopInventory.active_graphical_sessions.truncated">会话数量超过检测上限，清单可能不完整。</small>
+                </div>
+              </div>
+              <div v-if="desktopInventory" class="desktop-capability-note">
+                <b>当前阶段：只读检测</b>
+                <p>已安装软件包、可用会话入口、活动图形会话和登录管理器分别检测，不会将其中一种状态误判为另一种。</p>
+                <p>{{ desktopInventory.capabilities.reason }}</p>
+                <div class="desktop-capability-actions">
+                  <el-button disabled>安装桌面环境</el-button>
+                  <el-button disabled>切换桌面 / Xorg / Wayland</el-button>
+                  <el-button disabled>卸载桌面环境</el-button>
+                </div>
+              </div>
+            </section>
+          </template>
 
           <template v-else-if="page === 'desktop'">
             <section class="panel full-panel desktop-control-panel">

@@ -11,7 +11,10 @@ bash "$ROOT/hdm.sh" --self-test
 bash "$ROOT/hdm.sh" --version | grep -Fq "$(cat "$ROOT/VERSION")"
 [[ $(bash "$ROOT/hdm.sh" --menu-tree | wc -l) -le 105 ]]
 printf '0\n' | bash "$ROOT/hdm.sh" > "$TMP/menu.out"
-grep -q 'HDM 管理' "$TMP/menu.out"
+grep -q 'HDM Headless Desktop Manager' "$TMP/menu.out"
+grep -q '1. 安装 HDM' "$TMP/menu.out"
+grep -q '4. 卸载 HDM' "$TMP/menu.out"
+bash "$ROOT/tests/test-simple-menu.sh"
 python3 "$ROOT/tests/unit/test_release.py"
 bash "$ROOT/tests/unit/test_release_download_fallback.sh"
 python3 "$ROOT/tests/unit/test_archive.py"

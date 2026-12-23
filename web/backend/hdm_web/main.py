@@ -15,6 +15,7 @@ from .adapter import HDMCommandError, HDMReadOnlyAdapter
 from .auth import load_token, require_bearer
 from .config import Settings
 from .desktop import DesktopTicketStore, can_connect_vnc, vnc_listener_is_loopback
+from .desktop_inventory import DesktopInventoryError, detect_desktop_environment
 from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedDesktopResolution
 from .traffic import DesktopTrafficController
 from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
@@ -181,6 +182,14 @@ async def system_software():
     try:
         return adapter().software()
     except HDMCommandError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/system/desktop-environments", dependencies=[Depends(require_bearer)])
+async def desktop_environment_inventory():
+    try:
+        return await asyncio.to_thread(detect_desktop_environment)
+    except DesktopInventoryError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

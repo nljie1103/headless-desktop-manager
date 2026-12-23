@@ -6,24 +6,75 @@ URL="https://codeload.github.com/$REPO/tar.gz/refs/heads/main"
 SOURCE=''
 EXPECTED_SHA256=''
 MODE='main'
+INSTALL_NOW=0
 usage() {
   cat <<'HELP'
 Usage:
-  sudo bash install.sh                      # from local project folder or download published main snapshot
+  sudo bash install.sh                      # show the HDM management menu
   sudo bash install.sh --local              # require local project source (recommended for testing)
+  sudo bash install.sh --install-now        # internal: execute installation after menu confirmation
   sudo bash install.sh --sha256 HASH        # pin sha256 of remote archive (independently verified)
-Note: review the source and use --sha256 to pin a remote archive.
+Non-interactive execution installs immediately; interactive execution opens the minimal management menu.
 HELP
 }
 while (($#)); do
   case "$1" in
     --local) MODE=local; shift;;
+    --install-now) INSTALL_NOW=1; shift;;
     --sha256) [[ $# -ge 2 && $2 =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'SHA256 格式错误' >&2; exit 2; }; EXPECTED_SHA256=$2; shift 2;;
     --help|-h) usage; exit 0;;
     *) echo "未知选项：$1" >&2; exit 2;;
   esac
 done
 [[ $EUID -eq 0 ]] || { echo '请用 sudo bash install.sh 运行。' >&2; exit 1; }
+
+hdm_bootstrap_confirm() {
+  local answer
+  printf '确认执行？[y/N] '
+  IFS= read -r answer || return 1
+  [[ $answer == y || $answer == Y ]]
+}
+if [[ $INSTALL_NOW != 1 && -t 0 && -t 1 && ${HDM_NO_MENU:-0} != 1 ]]; then
+  current_version='尚未安装'
+  if [[ -r /opt/hdm/current/VERSION ]]; then current_version="v$(cat /opt/hdm/current/VERSION)"; fi
+  printf '\nHDM Headless Desktop Manager\n'
+  printf '管理菜单\n'
+  printf '版本 %s · 系统管理中心\n\n' "$current_version"
+  printf '1. 安装 HDM\n'
+  printf '2. 更新 HDM\n'
+  printf '3. 控制台配置\n'
+  printf '4. 卸载 HDM\n'
+  printf '0. 退出\n\n'
+  printf '请选择 > '
+  IFS= read -r selection || exit 0
+  case "$selection" in
+    1)
+      hdm_bootstrap_confirm || { printf '已取消。\n'; exit 0; }
+      args=(--install-now)
+      [[ $MODE == local ]] && args+=(--local)
+      exec env HDM_NO_AUTO_MENU=0 bash "$0" "${args[@]}"
+      ;;
+    2|3|4)
+      if [[ ! -x /usr/local/bin/hdm ]]; then
+        printf 'HDM 尚未安装，当前操作不可用。\n' >&2
+        exit 1
+      fi
+      case "$selection" in
+        2)
+          hdm_bootstrap_confirm || { printf '已取消。\n'; exit 0; }
+          exec env HDM_QUICK_APPROVED=1 /usr/local/bin/hdm --update-release
+          ;;
+        3) exec /usr/local/bin/hdm --console-config ;;
+        4)
+          hdm_bootstrap_confirm || { printf '已取消。\n'; exit 0; }
+          exec env HDM_QUICK_APPROVED=1 /usr/local/bin/hdm --uninstall
+          ;;
+      esac
+      ;;
+    0|q|Q) exit 0 ;;
+    *) printf '无效选项。\n'; exit 2 ;;
+  esac
+fi
 for tool in bash tar mktemp sha256sum python3; do command -v "$tool" >/dev/null || { echo "缺少基础工具：$tool" >&2; exit 1; }; done
 if [[ $(uname -s) != Linux ]]; then
   echo 'HDM 只能安装到 Linux，当前内核不是 Linux。' >&2; exit 1
@@ -78,12 +129,21 @@ hdm_open_after_install() {
   fi
 }
 if [[ -e $TARGET ]]; then
-  if [[ $(readlink -f /opt/hdm/current 2>/dev/null) == "$TARGET" ]]; then
-    echo "HDM v$VERSION 已安装"
-    hdm_open_after_install
+  [[ -f $TARGET/hdm.sh && -f $TARGET/VERSION && $(cat "$TARGET/VERSION") == "$VERSION" ]] || {
+    echo "现有 HDM v$VERSION 目录不完整，拒绝覆盖。" >&2
+    exit 1
+  }
+  bash -n "$TARGET/hdm.sh"
+  python3 "$TARGET/scripts/verify-menus.py" >/dev/null
+  if [[ $(readlink -f /opt/hdm/current 2>/dev/null) != "$TARGET" ]]; then
+    ln -s "$TARGET" "/opt/hdm/.current.$$"
+    mv -Tf "/opt/hdm/.current.$$" /opt/hdm/current
+    ln -sfn /opt/hdm/current/hdm.sh /usr/local/bin/hdm
+    echo "HDM v$VERSION 已恢复为当前版本"
   else
-    echo "HDM v$VERSION 已存在，但不是当前版本；请使用菜单 8 切换。"
+    echo "HDM v$VERSION 已安装"
   fi
+  hdm_open_after_install
   exit 0
 fi
 mkdir -p "$STAGE/release"

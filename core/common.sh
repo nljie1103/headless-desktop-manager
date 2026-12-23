@@ -69,7 +69,7 @@ hdm_gnome_wayland_only() {
   fi
   return 1
 }
-hdm_confirm() { local text=$1 response; printf '\n%s [y/N]: ' "$text"; IFS= read -r response || return 1; [[ $response == y || $response == Y || $response == yes ]]; }
+hdm_confirm() { local text=$1 response; [[ ${HDM_QUICK_APPROVED:-0} == 1 ]] && return 0; printf '\n%s [y/N]: ' "$text"; IFS= read -r response || return 1; [[ $response == y || $response == Y || $response == yes ]]; }
 hdm_danger() {
   local text=$1 response
   # Explicit interactive selection is already intent; for system-wide changes

@@ -6,7 +6,7 @@ for module in \
   core/common.sh core/environment.sh core/operation.sh core/backup.sh core/packages.sh core/downloader.sh \
   modules/container/container.sh modules/display/display.sh modules/desktop/desktop.sh modules/desktop/session.sh modules/rustdesk/rustdesk.sh modules/server/server.sh \
   modules/updater/updater.sh modules/diagnostics/diagnostics.sh modules/diagnostics/readiness.sh \
-  modules/quick-install/quick-install.sh ui/actions.sh ui/remove_packages.sh ui/actions_v2.sh ui/menu.sh; do
+  modules/quick-install/quick-install.sh ui/actions.sh ui/remove_packages.sh ui/actions_v2.sh ui/menu.sh ui/simple-menu.sh; do
   # shellcheck disable=SC1090
   source "$HDM_ENTRY_ROOT/$module"
 done
@@ -72,9 +72,22 @@ HELP
   --software-json) python3 -B "$HDM_ROOT/modules/diagnostics/software_json.py"; exit $?;;
   --check-update) hdm_update_check; exit $?;;
   --update-preview|--update-main) hdm_update_preview_install; exit $?;;
-  --update-release) hdm_update_install latest; exit $?;;
+  --update-release)
+    hdm_update_install latest
+    update_rc=$?
+    if ((update_rc == 0)); then
+      active_root=$(readlink -f -- "${HDM_UPDATE_BASE:-/opt/hdm}/current" 2>/dev/null) || active_root=''
+      if [[ -n $active_root && $active_root != "$HDM_ROOT" && -f $active_root/hdm.sh ]]; then
+        exec bash "$active_root/hdm.sh"
+      fi
+    fi
+    exit "$update_rc"
+    ;;
+  --uninstall) HDM_QUICK_APPROVED=1 hdm_v2_uninstall; exit $?;;
+  --legacy-menu) hdm_menu root; exit $?;;
+  --console-config) hdm_console_config; exit $?;;
   --confirm-display) hdm_recovery_confirm; exit $?;;
   --rollback-pending) hdm_recovery_rollback_pending; exit $?;;
-  '') hdm_menu root; exit 0;;
+  '') hdm_simple_menu; exit 0;;
   *) printf '未知参数：%s\n' "$1" >&2; exit 2;;
 esac

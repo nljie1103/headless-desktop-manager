@@ -73,3 +73,10 @@ The Web API must not install, start, or rewrite systemd during application start
 - Extract business logic from terminal prompts incrementally before exposing write operations.
 - Do not map numeric menu IDs directly to HTTP endpoints.
 - Validate both systemd and no-systemd runtime behavior before claiming support.
+
+
+## Desktop environment management boundary
+
+The Web Console separates Desktop Environments from Remote Desktop. The former is a system inventory surface; the latter is the noVNC interactive display surface. The authenticated read-only endpoint /api/v1/system/desktop-environments reports installed package evidence for GNOME, KDE Plasma, XFCE and MATE, plus discovered Xorg and Wayland session-entry files.
+
+An installed package or session file is not proof of an active graphical login. The first inventory milestone therefore reports active_session as null and explicitly documents that limitation. Install, switch and uninstall remain disabled until operations are implemented through fixed privileged actions with compatibility preflight, task persistence, bounded logs, confirmation and rollback. Xorg/Wayland session switching must be validated against the actual display manager, installed session files, GPU/display stack and remote-access path; it must not be represented as a simple desktop-package toggle.

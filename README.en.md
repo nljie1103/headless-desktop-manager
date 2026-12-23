@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.6.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.1-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -23,32 +23,29 @@ Run on Ubuntu:
 curl -fsSLo hdm-install.sh https://raw.githubusercontent.com/nljie1103/headless-desktop-manager/main/install.sh && sudo bash hdm-install.sh
 ```
 
-Then open the menu:
+The installer opens a minimal management menu. After installation, run:
 
 ```bash
 sudo hdm
 ```
 
-The installer deploys **HDM itself**, not an entire desktop without asking. `main` is mutable; review the script or use a [pinned Release](https://github.com/nljie1103/headless-desktop-manager/releases). Keep SSH/provider-console access when configuring a remote host.
+The terminal menu contains only Install HDM, Update HDM, Console configuration and Uninstall HDM. Complex desktop and system administration is moving to the Web Console. The installer deploys **HDM itself**, not an entire desktop without asking. `main` is mutable; review the script or use a [pinned Release](https://github.com/nljie1103/headless-desktop-manager/releases). Keep SSH/provider-console access when configuring a remote host.
 
 ## ✨ Features
 
-| Menu | Actions |
+| Area | Capabilities |
 |---|---|
-| **1 · Display output** | Inspect DRM/KMS, adjust resolution, optionally manage Dummy/Xvfb/VKMS |
-| **2 · Login manager** | Install/remove LightDM or GDM3, start/stop, choose default |
-| **3 · Graphics protocol** | Inspect X11/Wayland and choose a supported desktop login stack |
-| **4 · Desktops** | Independently install, update or remove XFCE, GNOME or MATE |
-| **5 · Graphical sessions** | Inspect sessions, prepare login greeter, view details, terminate safely |
-| **6 · RustDesk** | Install/update, service control, passwords, **permission management** and diagnostics |
-| **7 · Device ID** | View RustDesk ID and configure ID/relay servers |
-| **8 · HDM** | Guided setup, readiness, update, diagnostics, logs and removal |
+| **Desktop environments** | Detect GNOME, KDE Plasma, XFCE, MATE and available Xorg / Wayland session entries |
+| **Display and sessions** | Inspect display outputs, display manager and active graphical sessions |
+| **Remote desktop** | Browser desktop, resolution, scaling, fullscreen and bandwidth controls |
+| **RustDesk** | Client/server management, connection settings and permission diagnostics |
+| **System maintenance** | Software inventory, resource monitoring, diagnostics, logs and secure online updates |
 
-The home screen shows the seven-node dependency axis with menus 1–5 covering desktop stages and menu 6 covering the client and device ID. Green means the corresponding **local** prerequisite is ready, not that RustDesk remote capture or reboot recovery has been externally verified.
+The seven-node desktop dependency chain remains available through explicit diagnostic commands. A green local prerequisite does not mean remote capture or reboot recovery has been externally verified.
 
 ## 🔐 RustDesk permissions
 
-Open **`6 → 11 Permission management`** for Full Access, View Only, custom presets, or individual input, clipboard, file transfer, audio, TCP tunnel, remote restart and recording permissions. **`6 → 11 → 13`** diagnoses greyed-out GUI settings, Polkit and user/service configuration.
+The existing RustDesk permission engine supports Full Access, View Only, custom presets, and individual input, clipboard, file transfer, audio, TCP tunnel, remote restart and recording permissions. Its detailed controls are no longer exposed in the default terminal menu.
 
 Configuration writes are snapshotted, verified for both root and the logged-in user, and rolled back on errors. Changing permissions on an active service may disconnect RustDesk briefly and requires one safety confirmation. A greyed-out RustDesk GUI can instead be caused by a missing XFCE Polkit authentication agent, missing Unlock authorization, or higher-priority server policies. See [RustDesk security settings](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/).
 
@@ -60,7 +57,7 @@ Configuration writes are snapshotted, verified for both root and the logged-in u
 | Ubuntu 26.04 x86_64 | XFCE/X11 or GNOME/Wayland | Depends on graphics output and session support |
 | Ubuntu 24.04 x86_64 / ARM64 | XFCE, MATE or GNOME | Code/package verification does not certify every remote host |
 
-**DRM/KMS** is a kernel display interface, not an alternative to X11 or Wayland. Xorg commonly provides X11; the display manager provides the login greeter. Do not install Dummy, Xvfb and VKMS simply because they exist in the menu.
+**DRM/KMS** is a kernel display interface, not an alternative to X11 or Wayland. Xorg commonly provides X11; the display manager provides the login greeter. Do not install Dummy, Xvfb and VKMS without checking the actual display chain first.
 
 Ubuntu 26 GNOME is Wayland-only. Do not force `WaylandEnable=false` to resurrect a removed GNOME Xorg session. For a traditional RustDesk login screen, XFCE + X11 / LightDM is a practical route, but verify login, keyboard/mouse, **Lock screen**, and cold reboot separately. See [Ubuntu 26 ARM64 notes](docs/ubuntu26-arm64.md) and [testing/limitations](docs/testing-and-limitations.md).
 
@@ -68,7 +65,7 @@ Ubuntu 26 GNOME is Wayland-only. Do not force `WaylandEnable=false` to resurrect
 
 | Command | Purpose |
 |---|---|
-| `sudo hdm` | Menu |
+| `sudo hdm` | Minimal management menu |
 | `hdm --chain` | Seven-node dependency chain |
 | `hdm --readiness` | Required packages and service readiness |
 | `hdm --doctor` | Read-only checks |
@@ -78,7 +75,7 @@ Ubuntu 26 GNOME is Wayland-only. Do not force `WaylandEnable=false` to resurrect
 ## 🗂️ Project structure and data storage
 
 ```text
-hdm.sh       Menu entry point
+hdm.sh       Minimal management menu and CLI entry point
 install.sh   Installer
 ui/          Menu definitions and action dispatch
 modules/     Display, desktops, RustDesk, sessions, diagnostics
@@ -96,7 +93,7 @@ Experimental non-systemd X11 sessions: see [container mode](docs/container-mode.
 
 ## RustDesk Server OSS
 
-Menu 7 → 1 deploys the official Docker-based OSS ID/relay server independently of the desktop and client, with optional detected IPv4, independent ID/relay ports (defaults 21116/21117), automatic Docker setup on supported systems and immediate client connection details. See [server setup](docs/rustdesk-server.md).
+The existing RustDesk Server OSS module deploys the official Docker-based OSS ID/relay server independently of the desktop and client, with optional detected IPv4, independent ID/relay ports (defaults 21116/21117), automatic Docker setup on supported systems and immediate client connection details. See [server setup](docs/rustdesk-server.md).
 
 ## Web Console (in development)
 

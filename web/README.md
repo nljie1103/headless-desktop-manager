@@ -47,3 +47,8 @@ The API must remain unprivileged. To enable updates, run the following once from
 This installs a root-owned fixed-operation helper and a sudoers rule limited to status, versions, install-release, and rollback-previous. The helper accepts no arbitrary shell command, path, tag, URL, or environment input. Do not grant the Web API account general sudo access. If the helper is not provisioned, update metadata can still be inspected but installation and rollback are unavailable.
 
 After updating HDM, restart the Web API process through its normal service supervisor to load the newly installed code and frontend bundle. The updater deliberately does not guess or restart a service name.
+
+
+## Desktop environment inventory
+
+The separate Desktop Environments page is a read-only inventory, distinct from the browser Remote Desktop page. It detects installed package evidence for GNOME, KDE Plasma, XFCE and MATE, and lists Xorg/Wayland session entry files. It does not infer an active login from installed files. Installation, switching and removal are intentionally unavailable until the privileged task/rollback workflow is implemented.

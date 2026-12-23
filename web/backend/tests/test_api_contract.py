@@ -116,6 +116,24 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["applications"][0]["name"], "Firefox")
 
+    def test_desktop_environment_inventory_requires_bearer_and_returns_detected_sessions(self):
+        from unittest.mock import patch
+        payload = {
+            "schema": 1,
+            "environments": [{"name": "GNOME", "installed": True, "evidence_packages": ["gnome-shell"], "status": "installed"}],
+            "sessions": {"Xorg": [{"id": "gnome-xorg", "name": "gnome xorg"}], "Wayland": []},
+            "active_graphical_sessions": {"available": True, "items": [], "truncated": False, "reason": None},
+            "display_manager": {"service": "gdm", "state": "active", "substate": "running"},
+            "capabilities": {"install": False, "switch": False, "uninstall": False, "reason": "read-only milestone"},
+        }
+        self.assertEqual(self.client.get("/api/v1/system/desktop-environments").status_code, 401)
+        with patch("hdm_web.main.detect_desktop_environment", return_value=payload):
+            response = self.client.get("/api/v1/system/desktop-environments", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["environments"][0]["installed"])
+        self.assertEqual(response.json()["sessions"]["Xorg"][0]["id"], "gnome-xorg")
+        self.assertFalse(response.json()["capabilities"]["switch"])
+
     def test_desktop_status_requires_bearer_and_checks_loopback_vnc(self):
         self.assertEqual(self.client.get("/api/v1/desktop/status").status_code, 401)
         with patch("hdm_web.main.vnc_listener_is_loopback", return_value=True), patch(

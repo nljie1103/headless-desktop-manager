@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.0-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.1-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -24,28 +24,25 @@
 curl -fsSLo hdm-install.sh https://raw.githubusercontent.com/nljie1103/headless-desktop-manager/main/install.sh && sudo bash hdm-install.sh
 ```
 
-安装后打开菜单：
+安装器会显示精简管理菜单。安装完成后，运行：
 
 ```bash
 sudo hdm
 ```
 
-**安装命令部署的是 HDM 管理器**，不会自动替你卸载桌面或更改 RustDesk。`main` 是持续更新分支，执行前可以先检查安装脚本；需要固定版本请使用 [GitHub Releases](https://github.com/nljie1103/headless-desktop-manager/releases)。远程服务器请始终保留 SSH 或云控制台。
+终端默认只提供安装 HDM、更新 HDM、控制台配置和卸载 HDM 四项基础操作；复杂桌面及系统管理功能以 Web 控制台为主要入口。**安装命令部署的是 HDM 管理器**，不会自动替你卸载桌面或更改 RustDesk。`main` 是持续更新分支，执行前可以先检查安装脚本；需要固定版本请使用 [GitHub Releases](https://github.com/nljie1103/headless-desktop-manager/releases)。远程服务器请始终保留 SSH 或云控制台。
 
 ## ✨ 核心功能
 
 | 模块 | 能做什么 |
 |---|---|
-| **1 · 显示输出** | 查看 DRM/KMS，调整分辨率，按需配置 Xorg Dummy、Xvfb、VKMS |
-| **2 · 登录管理器** | 独立安装、卸载、切换 LightDM / GDM3，管理启停和自启 |
-| **3 · 图形协议** | 查看 X11 / Wayland，选择兼容的 X11 或 GNOME Wayland 登录方案 |
-| **4 · 桌面环境** | 独立安装、更新、卸载 XFCE、GNOME、MATE |
-| **5 · 图形会话** | 查看、准备登录入口、查看详情和注销指定会话 |
-| **6 · RustDesk** | 安装更新、服务控制、密码、**访问权限管理**与授权诊断 |
-| **7 · 设备 ID** | 查看 RustDesk ID，配置自建 ID / 中继服务器 |
-| **8 · HDM 管理** | 快速部署、就绪检查、脚本更新、诊断、日志与卸载 |
+| **桌面环境** | 检测 GNOME、KDE Plasma、XFCE、MATE，以及 Xorg / Wayland 会话入口 |
+| **显示与会话** | 识别显示输出、登录管理器、活动图形会话和显示协议 |
+| **远程桌面** | 浏览器远程桌面、分辨率、缩放、全屏和码率控制 |
+| **RustDesk** | 客户端与服务端管理、连接配置、权限诊断 |
+| **系统维护** | 软件清单、资源监控、诊断、日志和安全在线更新 |
 
-首页保留**七节点依赖线轴**，依次为：显示输出 → 登录管理器 → 图形协议 → 桌面环境 → 图形会话 → RustDesk → 设备 ID。节点绿色表示对应的**本地条件**已满足，并不等于远程锁屏、重启后的控制已经验证。
+底层保留**七节点依赖线轴**，依次为：显示输出 → 登录管理器 → 图形协议 → 桌面环境 → 图形会话 → RustDesk → 设备 ID。节点绿色表示对应的**本地条件**已满足，并不等于远程锁屏、重启后的控制已经验证。
 
 ## 🔐 RustDesk 访问权限
 
