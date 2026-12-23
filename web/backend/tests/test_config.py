@@ -20,6 +20,45 @@ class DesktopConfigTests(unittest.TestCase):
         self.assertEqual(settings.desktop_vnc_host, "127.0.0.1")
         self.assertEqual(settings.desktop_vnc_port, 5901)
 
+    def test_display_defaults_to_the_xvnc_display(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+        }, clear=False):
+            os.environ.pop("HDM_WEB_DISPLAY", None)
+            os.environ.pop("HDM_WEB_XAUTHORITY_FILE", None)
+            settings = Settings.from_env()
+        self.assertEqual(settings.desktop_display, ":1")
+        self.assertEqual(settings.desktop_display_output, "")
+        self.assertEqual(settings.desktop_xauthority_file, "")
+
+    def test_display_output_rejects_injected_values(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_DISPLAY_OUTPUT": "VNC-0;touch /tmp/pwned",
+        }, clear=False):
+            with self.assertRaisesRegex(ValueError, "invalid characters"):
+                Settings.from_env()
+
+    def test_xauthority_path_must_be_absolute(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_XAUTHORITY_FILE": "relative/.Xauthority",
+        }, clear=False):
+            with self.assertRaisesRegex(ValueError, "absolute path"):
+                Settings.from_env()
+
+    def test_display_rejects_injected_display_values(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_DISPLAY": ":1;touch /tmp/pwned",
+        }, clear=False):
+            with self.assertRaisesRegex(ValueError, "X11 display"):
+                Settings.from_env()
+
     def test_vnc_target_rejects_public_ip(self):
         with patch.dict(os.environ, {
             "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",

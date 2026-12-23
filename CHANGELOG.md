@@ -4,6 +4,9 @@
 - 新增 Bearer 认证、30 秒单次票据、WebSocket Origin 校验及单交互会话并发锁；票据不出现在 URL 中。
 - 桌面页面支持连接/断开、鼠标键盘、剪贴板、全屏、Ctrl+Alt+Del 和 VNC 密码认证。
 - 检查 /proc/net/tcp 与 tcp6，拒绝同一端口存在 wildcard 或非 loopback 监听；不创建或修改现有图形会话，不公开 VNC 原始端口。
+- 新增受 Bearer Token 保护的 XRandR 分辨率控制，只允许选择当前虚拟显示器实际支持且位于固定白名单内的模式，并在切换后验证结果。
+- 新增可选的浏览器窗口与 Linux 桌面分辨率同步；默认仍为智能缩放，启用同步后通过 ResizeObserver 和 550 毫秒防抖选择合适的真实显示模式。
+- 新增 VNC 下行码率固定档位、服务端限速及实时上下行流量统计；限速范围明确为 VNC 应用层数据，不将其描述为整个 TCP/TLS 链路限速。
 
 ## [Unreleased] - Web Console 实时资源监控
 

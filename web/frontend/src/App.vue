@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { chooseDesktopResolution } from './desktopSizing'
 
 type Json = Record<string, any>
 type Page = 'overview' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks'
@@ -16,7 +17,31 @@ const softwareLoading = ref(false)
 const softwareError = ref('')
 const softwareQuery = ref('')
 const softwareView = ref<'apps' | 'packages'>('apps')
+const desktopStage = ref<HTMLElement | null>(null)
 const desktopScreen = ref<HTMLElement | null>(null)
+const desktopViewport = ref<HTMLElement | null>(null)
+const desktopFit = ref(true)
+const desktopResizeMode = ref<'scale' | 'sync'>('scale')
+const desktopResizeModeStatus = ref('保持 Linux 桌面原有分辨率，仅在浏览器内缩放画面。')
+const desktopFullscreenActive = ref(false)
+const desktopResolution = ref('')
+const desktopResolutionLoading = ref(false)
+const desktopDisplayInfo = ref<Json | null>(null)
+const desktopFramebufferSize = ref('等待连接')
+const desktopBandwidthLimit = ref(0)
+const desktopStreamStats = ref<Json | null>(null)
+const remoteClipboardText = ref('')
+function clipboardTextTooLarge(text: string) {
+  return new TextEncoder().encode(text).byteLength > 1_048_576
+}
+const desktopActionStatus = ref('')
+const desktopQuality = ref(6)
+const desktopCompression = ref(2)
+const desktopBandwidthProfile = ref('balanced')
+let desktopStatsTimer: ReturnType<typeof setInterval> | undefined
+let desktopResizeObserver: ResizeObserver | undefined
+let desktopAutoResizeTimer: ReturnType<typeof setTimeout> | undefined
+let desktopAutoResizePendingSize: { width: number; height: number } | null = null
 const desktopClient = ref<any>(null)
 const desktopStatus = ref<Json | null>(null)
 const desktopConnecting = ref(false)
@@ -81,6 +106,12 @@ function formatRate(value: unknown) {
   if (bytes >= 1024) return (bytes / 1024).toFixed(0) + ' KiB/s'
   return bytes.toFixed(0) + ' B/s'
 }
+function formatKbps(value: unknown) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < 0) return '—'
+  if (number >= 1000) return (number / 1000).toFixed(2) + ' Mbps'
+  return number.toFixed(0) + ' Kbps'
+}
 function formatPercent(value: unknown) {
   const number = Number(value)
   return Number.isFinite(number) ? number.toFixed(1) + '%' : '—'
@@ -102,10 +133,13 @@ function statusClass(value: unknown) {
   if (value === 'warning' || value === 'action' || value === 'manual') return 'warning'
   return 'muted'
 }
-async function api(path: string): Promise<Json | Json[]> {
-  const response = await fetch(path, { headers: { Authorization: `Bearer ${token.value}` } })
+async function api(path: string, options: RequestInit = {}): Promise<Json | Json[]> {
+  const headers = new Headers(options.headers)
+  headers.set('Authorization', 'Bearer ' + token.value)
+  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  const response = await fetch(path, { ...options, headers })
   if (response.status === 401) throw new Error('认证失败，请检查访问令牌。')
-  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? `API 请求失败：${response.status}`)
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'API 请求失败：' + response.status)
   return response.json()
 }
 async function refreshResources() {
@@ -132,7 +166,45 @@ function stopResourcePolling() {
   if (resourceTimer) clearInterval(resourceTimer)
   resourceTimer = undefined
 }
-onBeforeUnmount(() => { stopResourcePolling(); disconnectDesktop() })
+function handleDesktopFullscreenChange() {
+  desktopFullscreenActive.value = Boolean(document.fullscreenElement)
+}
+function handleDesktopWindowResize() {
+  const viewport = desktopViewport.value
+  if (viewport) scheduleDesktopAutoResize(viewport.clientWidth, viewport.clientHeight)
+}
+watch(desktopViewport, (element, previous) => {
+  if (previous) desktopResizeObserver?.unobserve(previous)
+  if (!element) {
+    clearDesktopAutoResize()
+    return
+  }
+  desktopResizeObserver?.observe(element)
+  if (desktopResizeMode.value === 'sync') {
+    scheduleDesktopAutoResize(element.clientWidth, element.clientHeight)
+  }
+}, { flush: 'post' })
+onMounted(() => {
+  document.addEventListener('fullscreenchange', handleDesktopFullscreenChange)
+  window.addEventListener('resize', handleDesktopWindowResize, { passive: true })
+  if (typeof ResizeObserver !== 'undefined') {
+    desktopResizeObserver = new ResizeObserver(entries => {
+      const entry = entries[entries.length - 1]
+      if (entry) scheduleDesktopAutoResize(entry.contentRect.width, entry.contentRect.height)
+    })
+    if (desktopViewport.value) desktopResizeObserver.observe(desktopViewport.value)
+  }
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', handleDesktopFullscreenChange)
+  window.removeEventListener('resize', handleDesktopWindowResize)
+  desktopResizeObserver?.disconnect()
+  desktopResizeObserver = undefined
+  clearDesktopAutoResize()
+  stopResourcePolling()
+  disconnectDesktop()
+  if (desktopStatsTimer) clearInterval(desktopStatsTimer)
+})
 
 async function loadData() {
   if (!token.value.trim()) { error.value = '请输入 HDM Web 访问令牌。'; return }
@@ -161,10 +233,96 @@ async function loadData() {
     loading.value = false
   }
 }
+function clearDesktopAutoResize() {
+  if (desktopAutoResizeTimer) clearTimeout(desktopAutoResizeTimer)
+  desktopAutoResizeTimer = undefined
+  desktopAutoResizePendingSize = null
+}
+function scheduleDesktopAutoResize(width: number, height: number) {
+  if (desktopResizeMode.value !== 'sync' || !desktopConnected.value) return
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return
+
+  desktopAutoResizePendingSize = { width, height }
+  if (desktopAutoResizeTimer) clearTimeout(desktopAutoResizeTimer)
+  desktopAutoResizeTimer = setTimeout(() => {
+    desktopAutoResizeTimer = undefined
+    const size = desktopAutoResizePendingSize
+    desktopAutoResizePendingSize = null
+    if (!size || desktopResizeMode.value !== 'sync' || !desktopConnected.value) return
+    if (desktopResolutionLoading.value) {
+      desktopAutoResizePendingSize = size
+      return
+    }
+
+    const target = chooseDesktopResolution(
+      desktopDisplayInfo.value?.available_modes,
+      size.width,
+      size.height,
+    )
+    if (!target) {
+      desktopResizeModeStatus.value = '无法根据当前窗口尺寸和显示器模式计算合适分辨率。'
+      return
+    }
+    const current = String(desktopDisplayInfo.value?.current ?? '')
+    if (target === current) {
+      desktopResizeModeStatus.value = '已匹配当前窗口 · ' + target.replace('x', ' × ')
+      return
+    }
+    void applyDesktopResolution(target, true)
+  }, 550)
+}
+function setDesktopResizeMode(mode: 'scale' | 'sync') {
+  if (!desktopConnected.value || desktopResolutionLoading.value) return
+  desktopResizeMode.value = mode
+  clearDesktopAutoResize()
+  if (mode === 'scale') {
+    desktopResizeModeStatus.value = '保持 Linux 桌面原有分辨率，仅在浏览器内缩放画面。'
+    return
+  }
+  desktopFit.value = true
+  if (desktopClient.value) desktopClient.value.scaleViewport = true
+  desktopResizeModeStatus.value = '同步模式已开启；窗口尺寸稳定后自动选择最合适的真实分辨率。'
+  const viewport = desktopViewport.value
+  if (viewport) scheduleDesktopAutoResize(viewport.clientWidth, viewport.clientHeight)
+}
+async function loadDesktopDisplay() {
+  if (!connected.value) return
+  try {
+    const info = await api('/api/v1/desktop/display') as Json
+    desktopDisplayInfo.value = info
+    const current = String(info.current ?? '')
+    desktopResolution.value = (info.available_modes ?? []).includes(current) ? current : ''
+    desktopFramebufferSize.value = current ? current.replace('x', ' × ') : '未知'
+  } catch (e) {
+    desktopDisplayInfo.value = null
+    desktopError.value = e instanceof Error ? e.message : '读取显示模式失败'
+  }
+}
+async function refreshDesktopStats() {
+  if (!connected.value) return
+  try {
+    const stats = await api('/api/v1/desktop/metrics') as Json
+    desktopStreamStats.value = stats
+    desktopBandwidthLimit.value = Number(stats.limit_kbps ?? 0)
+  } catch (e) {
+    if (e instanceof Error && e.message.includes('认证失败')) {
+      connected.value = false
+      stopResourcePolling()
+      disconnectDesktop()
+      error.value = e.message
+    }
+  }
+}
+function startDesktopStatsPolling() {
+  if (desktopStatsTimer) clearInterval(desktopStatsTimer)
+  void refreshDesktopStats()
+  desktopStatsTimer = setInterval(() => { void refreshDesktopStats() }, 1000)
+}
 async function loadDesktopStatus() {
   if (!connected.value) return
   try {
     desktopStatus.value = await api('/api/v1/desktop/status') as Json
+    await Promise.all([loadDesktopDisplay(), refreshDesktopStats()])
   } catch (e) {
     desktopError.value = e instanceof Error ? e.message : '读取桌面状态失败'
   }
@@ -195,6 +353,8 @@ async function connectDesktop() {
     })
     client.scaleViewport = true
     client.resizeSession = false
+    client.qualityLevel = desktopQuality.value
+    client.compressionLevel = desktopCompression.value
     client.viewOnly = false
     client.showDotCursor = true
     client.background = 'rgb(11, 17, 27)'
@@ -203,7 +363,11 @@ async function connectDesktop() {
       desktopConnectTimer = undefined
       desktopConnected.value = true
       desktopConnecting.value = false
+      desktopFit.value = true
+      client.scaleViewport = true
       desktopError.value = ''
+      void loadDesktopDisplay()
+      startDesktopStatsPolling()
       client.focus()
     })
     client.addEventListener('disconnect', (event: any) => {
@@ -211,10 +375,26 @@ async function connectDesktop() {
       desktopConnectTimer = undefined
       desktopConnected.value = false
       desktopConnecting.value = false
+      clearDesktopAutoResize()
       desktopNeedsPassword.value = false
       desktopPassword.value = ''
+      desktopFramebufferSize.value = '未连接'
+      remoteClipboardText.value = ''
+      desktopActionStatus.value = ''
+      if (desktopStatsTimer) clearInterval(desktopStatsTimer)
+      desktopStatsTimer = undefined
       if (!event.detail?.clean && page.value === 'desktop') desktopError.value = '桌面连接已意外中断，请重新连接。'
       if (desktopClient.value === client) desktopClient.value = null
+    })
+    client.addEventListener('clipboard', (event: any) => {
+      const text = typeof event.detail?.text === 'string' ? event.detail.text : ''
+      if (clipboardTextTooLarge(text)) {
+        remoteClipboardText.value = ''
+        desktopActionStatus.value = '远程剪贴板文本超过 1 MB，未暂存'
+        return
+      }
+      remoteClipboardText.value = text
+      desktopActionStatus.value = text ? '已收到远程剪贴板文本' : ''
     })
     client.addEventListener('desktopname', (event: any) => {
       desktopName.value = event.detail?.name || 'Linux Desktop'
@@ -241,6 +421,7 @@ async function connectDesktop() {
 }
 function disconnectDesktop() {
   const client = desktopClient.value
+  clearDesktopAutoResize()
   if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
   desktopConnectTimer = undefined
   desktopClient.value = null
@@ -248,6 +429,11 @@ function disconnectDesktop() {
   desktopConnecting.value = false
   desktopNeedsPassword.value = false
   desktopPassword.value = ''
+  desktopFramebufferSize.value = '未连接'
+  remoteClipboardText.value = ''
+  desktopActionStatus.value = ''
+  if (desktopStatsTimer) clearInterval(desktopStatsTimer)
+  desktopStatsTimer = undefined
   if (client) {
     try { client.disconnect() } catch { /* the remote socket may already be closed */ }
   }
@@ -263,11 +449,143 @@ function desktopCtrlAltDel() {
   desktopClient.value?.sendCtrlAltDel()
 }
 async function desktopFullscreen() {
-  if (!desktopScreen.value) return
-  if (document.fullscreenElement) await document.exitFullscreen()
-  else await desktopScreen.value.requestFullscreen()
+  const target = desktopStage.value
+  if (!target) return
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else await target.requestFullscreen()
+  } catch (e) {
+    desktopError.value = e instanceof Error ? e.message : '无法进入全屏模式'
+  }
 }
+function toggleDesktopFit() {
+  desktopFit.value = !desktopFit.value
+  if (desktopClient.value) desktopClient.value.scaleViewport = desktopFit.value
+}
+function applyDesktopEncoding() {
+  if (!desktopClient.value) return
+  desktopClient.value.qualityLevel = desktopQuality.value
+  desktopClient.value.compressionLevel = desktopCompression.value
+}
+async function copyRemoteClipboard() {
+  if (!remoteClipboardText.value) return
+  if (!navigator.clipboard?.writeText) {
+    desktopActionStatus.value = '当前浏览器不支持剪贴板写入'
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(remoteClipboardText.value)
+    desktopActionStatus.value = '远程文本已复制到本机剪贴板'
+  } catch {
+    desktopActionStatus.value = '浏览器未授权写入本机剪贴板'
+  }
+}
+async function sendLocalClipboard() {
+  if (!desktopClient.value) return
+  if (!navigator.clipboard?.readText) {
+    desktopActionStatus.value = '当前浏览器不支持剪贴板读取'
+    return
+  }
+  try {
+    const text = await navigator.clipboard.readText()
+    if (!text) {
+      desktopActionStatus.value = '本机剪贴板没有文本'
+      return
+    }
+    if (clipboardTextTooLarge(text)) {
+      desktopActionStatus.value = '剪贴板文本超过 1 MB，已拒绝发送'
+      return
+    }
+    desktopClient.value.clipboardPasteFrom(text)
+    desktopActionStatus.value = '本机文本已发送到远程桌面'
+  } catch {
+    desktopActionStatus.value = '浏览器未授权读取本机剪贴板'
+  }
+}
+function saveDesktopScreenshot() {
+  const canvas = desktopScreen.value?.querySelector('canvas') as HTMLCanvasElement | null
+  if (!canvas) {
+    desktopActionStatus.value = '当前没有可保存的桌面画面'
+    return
+  }
+  canvas.toBlob(blob => {
+    if (!blob) {
+      desktopActionStatus.value = '生成桌面截图失败'
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'hdm-desktop-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    desktopActionStatus.value = '桌面截图已保存为 PNG'
+  }, 'image/png')
+}
+function setDesktopBandwidthProfile(profile: 'smooth' | 'balanced' | 'quality') {
+  desktopBandwidthProfile.value = profile
+  const values = profile === 'smooth' ? [5, 7] : profile === 'quality' ? [9, 1] : [6, 3]
+  desktopQuality.value = values[0]
+  desktopCompression.value = values[1]
+  applyDesktopEncoding()
+}
+async function applyDesktopResolution(value: string, automatic = false) {
+  if (!value || !desktopClient.value || desktopResolutionLoading.value) return
+  if (automatic && desktopResizeMode.value !== 'sync') return
+  if (!automatic) clearDesktopAutoResize()
+  if (value === String(desktopDisplayInfo.value?.current ?? '')) return
 
+  desktopResolutionLoading.value = true
+  if (automatic) {
+    desktopResizeModeStatus.value = '正在将远程桌面调整为 ' + value.replace('x', ' × ') + '…'
+  } else {
+    desktopError.value = ''
+  }
+  try {
+    desktopDisplayInfo.value = await api('/api/v1/desktop/display', {
+      method: 'POST',
+      body: JSON.stringify({ resolution: value }),
+    }) as Json
+    const current = String(desktopDisplayInfo.value.current ?? value)
+    desktopResolution.value = current
+    desktopFramebufferSize.value = current.replace('x', ' × ')
+    if (automatic) {
+      desktopResizeModeStatus.value = '已根据窗口大小同步为 ' + current.replace('x', ' × ')
+    } else {
+      desktopResizeModeStatus.value = desktopResizeMode.value === 'sync'
+        ? '已手动设置为 ' + current.replace('x', ' × ') + '；下次窗口变化时会重新匹配。'
+        : '远程桌面分辨率已手动设置为 ' + current.replace('x', ' × ')
+    }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : '远程分辨率请求失败'
+    if (automatic) {
+      desktopResizeModeStatus.value = '自动调整失败，已保留原分辨率：' + message
+    } else {
+      desktopError.value = message
+    }
+    await loadDesktopDisplay()
+  } finally {
+    desktopResolutionLoading.value = false
+    if (desktopResizeMode.value === 'sync' && desktopAutoResizePendingSize) {
+      const pending = desktopAutoResizePendingSize
+      desktopAutoResizePendingSize = null
+      scheduleDesktopAutoResize(pending.width, pending.height)
+    }
+  }
+}
+async function applyDesktopBandwidthLimit(value: number) {
+  if (!desktopConnected.value) return
+  try {
+    desktopStreamStats.value = await api('/api/v1/desktop/bandwidth', {
+      method: 'POST',
+      body: JSON.stringify({ max_kbps: Number(value) }),
+    }) as Json
+    desktopBandwidthLimit.value = Number(desktopStreamStats.value.limit_kbps ?? value)
+  } catch (e) {
+    desktopBandwidthLimit.value = Number(desktopStreamStats.value?.limit_kbps ?? 0)
+    desktopError.value = e instanceof Error ? e.message : '设置画面传输限速失败'
+  }
+}
 async function loadSoftware() {
   if (!connected.value || softwareLoading.value) return
   softwareLoading.value = true
@@ -348,34 +666,100 @@ function selectPage(id: Page) {
                 <div><h3>浏览器远程桌面</h3><p>noVNC · TigerVNC · 同源认证代理</p></div>
                 <span class="desktop-state" :class="{ online: desktopConnected }"><i></i>{{ desktopConnected ? '桌面已连接' : desktopConnecting ? '正在连接' : '尚未连接' }}</span>
               </div>
-              <div class="desktop-toolbar">
-                <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 访问令牌保护</span></div>
-                <div class="desktop-toolbar-actions">
-                  <el-button v-if="!desktopConnected" type="primary" :loading="desktopConnecting" :disabled="desktopStatus?.available === false" @click="connectDesktop">连接桌面</el-button>
-                  <el-button v-else @click="desktopCtrlAltDel">Ctrl + Alt + Del</el-button>
-                  <el-button :disabled="!desktopConnected" @click="desktopFullscreen">全屏</el-button>
-                  <el-button v-if="desktopConnected" type="danger" plain @click="disconnectDesktop">断开</el-button>
+              <div ref="desktopStage" class="desktop-stage">
+                <div class="desktop-toolbar">
+                  <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 访问令牌保护</span></div>
+                  <div class="desktop-toolbar-actions">
+                    <el-button v-if="!desktopConnected" type="primary" :loading="desktopConnecting" :disabled="desktopStatus?.available === false" @click="connectDesktop">连接桌面</el-button>
+                    <el-button v-else @click="desktopCtrlAltDel">Ctrl + Alt + Del</el-button>
+                    <el-button :disabled="!desktopConnected || !remoteClipboardText" @click="copyRemoteClipboard">复制远程剪贴板</el-button>
+                    <el-button :disabled="!desktopConnected" @click="sendLocalClipboard">发送本机剪贴板</el-button>
+                    <el-button :disabled="!desktopConnected" @click="saveDesktopScreenshot">截图</el-button>
+                    <el-button :disabled="!desktopConnected" @click="toggleDesktopFit">{{ desktopFit ? '原始尺寸' : '适应窗口' }}</el-button>
+                    <el-button :disabled="!desktopConnected" @click="desktopFullscreen">{{ desktopFullscreenActive ? '退出全屏' : '全屏' }}</el-button>
+                    <el-button v-if="desktopConnected" type="danger" plain @click="disconnectDesktop">断开</el-button>
+                  </div>
                 </div>
-              </div>
-              <div ref="desktopScreen" class="desktop-screen">
+                <div v-if="desktopActionStatus" class="desktop-action-status">{{ desktopActionStatus }}</div>
+                <div ref="desktopViewport" class="desktop-viewport" :class="{ 'desktop-viewport-native': !desktopFit }">
+                  <div ref="desktopScreen" class="desktop-screen" :class="{ 'desktop-screen-native': !desktopFit }">
                 <div v-if="!desktopConnected" class="desktop-placeholder">
                   <div class="desktop-placeholder-icon">▣</div>
                   <b>{{ desktopConnecting ? '正在建立安全桌面连接…' : '准备连接 Linux 桌面' }}</b>
-                  <span>{{ desktopStatus?.available === false ? desktopStatus.reason : '连接后可直接使用鼠标、键盘、剪贴板和全屏。' }}</span>
+                  <span>{{ desktopStatus?.available === false ? desktopStatus.reason : '连接后可使用鼠标、键盘、全屏，并通过按钮手动传输文本剪贴板。' }}</span>
                   <el-button v-if="!desktopConnecting" type="primary" :disabled="desktopStatus?.available === false" @click="connectDesktop">开始远程控制</el-button>
+                  </div>
                 </div>
+              </div>
+              </div>
+              <div v-if="desktopConnected" class="desktop-tuning">
+                <section class="desktop-tuning-group">
+                  <div class="desktop-tuning-heading"><b>显示设置</b><span>远程桌面 {{ desktopFramebufferSize }}</span></div>
+                  <div class="desktop-tuning-controls">
+                    <label class="desktop-select-label">远程分辨率
+                      <el-select v-model="desktopResolution" :placeholder="desktopDisplayInfo?.current ? '当前 ' + desktopDisplayInfo.current : '选择分辨率'" :loading="desktopResolutionLoading" :disabled="desktopResolutionLoading || !desktopConnected || !(desktopDisplayInfo?.available_modes?.length)" @change="applyDesktopResolution">
+                        <el-option v-for="mode in (desktopDisplayInfo?.available_modes ?? [])" :key="mode" :label="mode.replace('x', ' × ')" :value="mode" />
+                      </el-select>
+                    </label>
+                    <span class="desktop-capability" :class="{ ready: !!desktopDisplayInfo?.available_modes?.length }">{{ desktopDisplayInfo?.available ? '已读取显示服务 · ' + (desktopDisplayInfo.available_modes?.length ?? 0) + ' 个可用模式' : (desktopDisplayInfo?.reason ?? '显示服务不可用') }}</span>
+                  </div>
+                  <div class="desktop-resize-mode">
+                    <div class="desktop-resize-mode-heading">
+                      <b>窗口适配策略</b>
+                      <span>{{ desktopResizeMode === 'sync' ? '自动匹配真实显示分辨率' : '仅缩放画面，不修改 Linux 分辨率' }}</span>
+                    </div>
+                    <div class="desktop-profile-row">
+                      <el-button size="small" :disabled="desktopResolutionLoading" :type="desktopResizeMode === 'scale' ? 'primary' : 'default'" @click="setDesktopResizeMode('scale')">智能缩放</el-button>
+                      <el-button size="small" :disabled="desktopResolutionLoading || !(desktopDisplayInfo?.available_modes?.length)" :type="desktopResizeMode === 'sync' ? 'primary' : 'default'" @click="setDesktopResizeMode('sync')">同步远程分辨率</el-button>
+                    </div>
+                    <p class="desktop-resize-mode-status">{{ desktopResizeModeStatus }}</p>
+                    <p class="desktop-resize-mode-warning">同步模式会修改这台 Linux 的真实桌面分辨率，同一桌面的其他本地用户也会受到影响。窗口尺寸稳定 550 毫秒后才会执行切换。</p>
+                  </div>
+                </section>
+                <section class="desktop-tuning-group">
+                  <div class="desktop-tuning-heading"><b>画质与带宽</b><span>实时调整，无需重新连接</span></div>
+                  <div class="desktop-profile-row">
+                    <el-button size="small" :type="desktopBandwidthProfile === 'smooth' ? 'primary' : 'default'" @click="setDesktopBandwidthProfile('smooth')">流畅优先</el-button>
+                    <el-button size="small" :type="desktopBandwidthProfile === 'balanced' ? 'primary' : 'default'" @click="setDesktopBandwidthProfile('balanced')">均衡</el-button>
+                    <el-button size="small" :type="desktopBandwidthProfile === 'quality' ? 'primary' : 'default'" @click="setDesktopBandwidthProfile('quality')">画质优先</el-button>
+                  </div>
+                  <div class="desktop-sliders">
+                    <label><span>图像质量 <b>{{ desktopQuality }}/9</b></span><el-slider v-model="desktopQuality" :min="0" :max="9" :step="1" :disabled="!desktopConnected" @change="applyDesktopEncoding" /></label>
+                    <label><span>压缩等级 <b>{{ desktopCompression }}/9</b></span><el-slider v-model="desktopCompression" :min="0" :max="9" :step="1" :disabled="!desktopConnected" @change="applyDesktopEncoding" /></label>
+                  </div>
+                  <div class="desktop-bandwidth-controls">
+                    <label class="desktop-select-label">画面下行限速
+                      <el-select v-model="desktopBandwidthLimit" :disabled="!desktopConnected" @change="applyDesktopBandwidthLimit">
+                        <el-option label="不限速" :value="0" />
+                        <el-option label="256 Kbps" :value="256" />
+                        <el-option label="512 Kbps" :value="512" />
+                        <el-option label="1 Mbps" :value="1024" />
+                        <el-option label="2 Mbps" :value="2048" />
+                        <el-option label="4 Mbps" :value="4096" />
+                        <el-option label="8 Mbps" :value="8192" />
+                        <el-option label="16 Mbps" :value="16384" />
+                        <el-option label="32 Mbps" :value="32768" />
+                      </el-select>
+                    </label>
+                    <div class="desktop-stream-stats">
+                      <span>实时下行 <b>{{ formatKbps(desktopStreamStats?.tx_kbps ?? 0) }}</b></span>
+                      <span>实时上行 <b>{{ formatKbps(desktopStreamStats?.rx_kbps ?? 0) }}</b></span>
+                    </div>
+                  </div>
+                  <p class="desktop-bandwidth-note">限速由 HDM 服务端对 VNC 到浏览器的下行数据进行实时节流，连接中修改立即生效；统计为应用层数据速率，不含 TCP/TLS/IP 协议开销。流畅/画质预设只调整编码质量与压缩等级。</p>
+                </section>
               </div>
               <div v-if="desktopError" class="error-banner desktop-error">{{ desktopError }}</div>
               <form v-if="desktopNeedsPassword" class="desktop-password-form" @submit.prevent="submitDesktopPassword">
                 <el-input v-model="desktopPassword" type="password" show-password placeholder="VNC 会话密码" />
                 <el-button type="primary" native-type="submit" :disabled="!desktopPassword">提交密码</el-button>
               </form>
-              <div class="desktop-security-note"><b>连接安全</b><span>VNC 仅允许本机回环连接；浏览器必须先通过 HDM Bearer 认证，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。</span></div>
+              <div class="desktop-security-note"><b>连接安全</b><span>VNC 仅允许本机回环连接；浏览器必须先通过 HDM Bearer 认证，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。剪贴板只在用户点击按钮并获得浏览器权限后传输文本，不会自动同步。</span></div>
               <div class="desktop-detail-grid">
                 <div><small>noVNC 浏览器组件</small><b>{{ desktopStatus?.novnc_available ? '已安装' : '未安装' }}</b></div>
                 <div><small>本机 VNC 服务</small><b>{{ desktopStatus?.vnc_available ? '正在监听' : '未运行' }}</b></div>
                 <div><small>活动图形会话</small><b>{{ sessions.length }}</b></div>
-                <div><small>桌面分辨率</small><b>由当前 VNC 会话决定</b></div>
+                <div><small>桌面分辨率</small><b>{{ desktopFramebufferSize }}</b></div>
               </div>
             </section>
           </template>

@@ -1,21 +1,55 @@
 from __future__ import annotations
+
+import asyncio
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+
 from hdm_web.config import Settings
-from hdm_web.main import app
 from hdm_web.desktop import DesktopTicketStore
-import asyncio
+from hdm_web.main import app
+from hdm_web.traffic import DesktopTrafficController
+
 
 class FakeAdapter:
-    def overview(self): return {"schema": 1, "hdm_version": "5.5.0", "system": {"id": "ubuntu"}}
-    def diagnosis(self): return {"findings": []}
-    def desktop_chain(self): return [{"name": "显示输出", "state": "unknown"}]
-    def resources(self): return {"schema": 1, "cpu": {"usage_percent": 12.5}}
-    def software(self): return {"schema": 1, "package_count": 2, "application_count": 1, "packages": [], "applications": [{"name": "Firefox"}]}
+    def overview(self):
+        return {"schema": 1, "hdm_version": "5.5.0", "system": {"id": "ubuntu"}}
+
+    def diagnosis(self):
+        return {"findings": []}
+
+    def desktop_chain(self):
+        return [{"name": "显示输出", "state": "unknown"}]
+
+    def resources(self):
+        return {"schema": 1, "cpu": {"usage_percent": 12.5}}
+
+    def software(self):
+        return {
+            "schema": 1, "package_count": 2, "application_count": 1,
+            "packages": [], "applications": [{"name": "Firefox"}],
+        }
+
+
+class FakeDisplayController:
+    def status(self):
+        return {
+            "available": True, "display": ":1", "output": "VNC-0",
+            "current": "1280x720",
+            "available_modes": ["1280x720", "1920x1080"],
+        }
+
+    def set_resolution(self, resolution):
+        return {
+            "available": True, "display": ":1", "output": "VNC-0",
+            "current": resolution,
+            "available_modes": ["1280x720", "1920x1080"],
+        }
+
 
 class ApiContractTests(unittest.TestCase):
     def setUp(self):
@@ -27,12 +61,18 @@ class ApiContractTests(unittest.TestCase):
         app.state.adapter = FakeAdapter()
         app.state.desktop_tickets = DesktopTicketStore()
         app.state.desktop_lock = asyncio.Lock()
+        app.state.desktop_display_lock = asyncio.Lock()
+        app.state.desktop_display = Mock(wraps=FakeDisplayController())
+        app.state.desktop_traffic = DesktopTrafficController()
         novnc = Path(self.tmp.name) / "novnc"
         (novnc / "core").mkdir(parents=True)
         (novnc / "core" / "rfb.js").write_text("// test asset")
-        app.state.settings = Settings(Path("/not-used-in-contract-tests"), self.token_path, 12,
-                                      novnc_dir=novnc)
+        app.state.settings = Settings(
+            Path("/not-used-in-contract-tests"), self.token_path, 12,
+            novnc_dir=novnc,
+        )
         self.client = TestClient(app)
+        self.headers = {"Authorization": f"Bearer {self.token.decode()}"}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -47,28 +87,24 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/system/overview").status_code, 401)
 
     def test_valid_token_reads_existing_hdm_status(self):
-        response = self.client.get("/api/v1/system/overview",
-            headers={"Authorization": f"Bearer {self.token.decode()}"})
+        response = self.client.get("/api/v1/system/overview", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["hdm_version"], "5.5.0")
 
     def test_chain_endpoint_preserves_array_shape(self):
-        response = self.client.get("/api/v1/system/desktop-chain",
-            headers={"Authorization": f"Bearer {self.token.decode()}"})
+        response = self.client.get("/api/v1/system/desktop-chain", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["name"], "显示输出")
 
     def test_live_resource_endpoint_requires_bearer_and_returns_snapshot(self):
         self.assertEqual(self.client.get("/api/v1/system/resources").status_code, 401)
-        response = self.client.get("/api/v1/system/resources",
-            headers={"Authorization": f"Bearer {self.token.decode()}"})
+        response = self.client.get("/api/v1/system/resources", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["cpu"]["usage_percent"], 12.5)
 
     def test_software_inventory_requires_bearer_and_returns_catalog(self):
         self.assertEqual(self.client.get("/api/v1/system/software").status_code, 401)
-        response = self.client.get("/api/v1/system/software",
-            headers={"Authorization": f"Bearer {self.token.decode()}"})
+        response = self.client.get("/api/v1/system/software", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["applications"][0]["name"], "Firefox")
 
@@ -77,14 +113,56 @@ class ApiContractTests(unittest.TestCase):
         with patch("hdm_web.main.vnc_listener_is_loopback", return_value=True), patch(
             "hdm_web.main.can_connect_vnc", new=AsyncMock(return_value=True)
         ):
-            response = self.client.get("/api/v1/desktop/status",
-                headers={"Authorization": f"Bearer {self.token.decode()}"})
+            response = self.client.get("/api/v1/desktop/status", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["available"])
         with patch("hdm_web.main.vnc_listener_is_loopback", return_value=False):
-            response = self.client.get("/api/v1/desktop/status",
-                headers={"Authorization": f"Bearer {self.token.decode()}"})
+            response = self.client.get("/api/v1/desktop/status", headers=self.headers)
         self.assertFalse(response.json()["vnc_available"])
+
+    def test_display_controls_require_bearer_and_use_fixed_resolution_controller(self):
+        self.assertEqual(self.client.get("/api/v1/desktop/display").status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/desktop/display",
+            json={"resolution": "1920x1080"}).status_code, 401)
+        response = self.client.get("/api/v1/desktop/display", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["current"], "1280x720")
+        response = self.client.post("/api/v1/desktop/display", headers=self.headers,
+                                    json={"resolution": "1920x1080"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["current"], "1920x1080")
+        app.state.desktop_display.set_resolution.assert_called_once_with("1920x1080")
+
+    def test_display_control_rejects_extra_payload_fields(self):
+        response = self.client.post("/api/v1/desktop/display", headers=self.headers,
+                                    json={"resolution": "1920x1080", "command": "id"})
+        self.assertEqual(response.status_code, 422)
+
+    def test_display_control_rejects_non_string_resolution(self):
+        response = self.client.post(
+            "/api/v1/desktop/display",
+            headers=self.headers,
+            json={"resolution": 1920},
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_bandwidth_limit_is_authenticated_and_allowlisted(self):
+        self.assertEqual(self.client.post("/api/v1/desktop/bandwidth",
+            json={"max_kbps": 4096}).status_code, 401)
+        response = self.client.post("/api/v1/desktop/bandwidth", headers=self.headers,
+                                    json={"max_kbps": 4096})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["limit_kbps"], 4096)
+        response = self.client.post("/api/v1/desktop/bandwidth", headers=self.headers,
+                                    json={"max_kbps": 1234})
+        self.assertEqual(response.status_code, 422)
+
+    def test_stream_metrics_are_authenticated(self):
+        self.assertEqual(self.client.get("/api/v1/desktop/metrics").status_code, 401)
+        response = self.client.get("/api/v1/desktop/metrics", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["active"])
+        self.assertEqual(response.json()["limit_kbps"], 0)
 
     def test_desktop_session_requires_bearer_and_issues_short_lived_ticket(self):
         self.assertEqual(self.client.post("/api/v1/desktop/session").status_code, 401)
@@ -92,8 +170,7 @@ class ApiContractTests(unittest.TestCase):
             "available": True, "novnc_available": True, "vnc_available": True,
             "screen": "localhost", "reason": None,
         })):
-            response = self.client.post("/api/v1/desktop/session",
-                headers={"Authorization": f"Bearer {self.token.decode()}"})
+            response = self.client.post("/api/v1/desktop/session", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["expires_in"], 30)
         self.assertTrue(app.state.desktop_tickets.consume(response.json()["ticket"]))
@@ -103,8 +180,7 @@ class ApiContractTests(unittest.TestCase):
             "available": False, "novnc_available": True, "vnc_available": False,
             "screen": "localhost", "reason": "Local VNC server is not listening",
         })):
-            response = self.client.post("/api/v1/desktop/session",
-                headers={"Authorization": f"Bearer {self.token.decode()}"})
+            response = self.client.post("/api/v1/desktop/session", headers=self.headers)
         self.assertEqual(response.status_code, 503)
 
     def test_desktop_websocket_rejects_missing_or_invalid_ticket(self):
@@ -128,6 +204,7 @@ class ApiContractTests(unittest.TestCase):
     def test_arbitrary_shell_and_write_routes_do_not_exist(self):
         self.assertEqual(self.client.post("/api/v1/execute", json={"command": "id"}).status_code, 404)
         self.assertEqual(self.client.post("/api/v1/system/install", json={}).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

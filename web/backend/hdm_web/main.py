@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 import asyncio
 import os
 from contextlib import asynccontextmanager
@@ -8,10 +9,15 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+
 from .adapter import HDMCommandError, HDMReadOnlyAdapter
 from .auth import load_token, require_bearer
 from .config import Settings
 from .desktop import DesktopTicketStore, can_connect_vnc, vnc_listener_is_loopback
+from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedDesktopResolution
+from .traffic import DesktopTrafficController
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -26,48 +32,91 @@ async def lifespan(app: FastAPI):
     app.state.adapter = HDMReadOnlyAdapter(settings)
     app.state.desktop_tickets = DesktopTicketStore()
     app.state.desktop_lock = asyncio.Lock()
+    app.state.desktop_display_lock = asyncio.Lock()
+    app.state.desktop_display = DesktopDisplayController(
+        settings.desktop_display,
+        settings.desktop_display_output,
+        settings.desktop_xauthority_file,
+    )
+    app.state.desktop_traffic = DesktopTrafficController()
     yield
 
-app = FastAPI(title="HDM Web API", version="0.1.0",
-              description="Read-only Web API foundation for HDM.",
-              docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=[], allow_credentials=False,
-                   allow_methods=["GET"],
-                   allow_headers=["Authorization", "Content-Type"])
+
+app = FastAPI(
+    title="HDM Web API",
+    version="0.1.0",
+    description="Authenticated HDM Web API with a constrained desktop-control surface.",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[],
+    allow_credentials=False,
+    allow_methods=["GET"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+
+class DesktopResolutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resolution: StrictStr
+
+
+class DesktopBandwidthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_kbps: StrictInt
+
 
 @app.get("/api/v1/health")
 async def health():
     return {"service": "hdm-web-api", "api_version": "0.1.0", "status": "ok"}
 
+
 def adapter() -> HDMReadOnlyAdapter:
     return app.state.adapter
 
+
 @app.get("/api/v1/system/overview", dependencies=[Depends(require_bearer)])
 async def system_overview():
-    try: return adapter().overview()
-    except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        return adapter().overview()
+    except HDMCommandError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
 
 @app.get("/api/v1/system/diagnosis", dependencies=[Depends(require_bearer)])
 async def system_diagnosis():
-    try: return adapter().diagnosis()
-    except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        return adapter().diagnosis()
+    except HDMCommandError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
 
 @app.get("/api/v1/system/desktop-chain", dependencies=[Depends(require_bearer)])
 async def desktop_chain():
-    try: return adapter().desktop_chain()
-    except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        return adapter().desktop_chain()
+    except HDMCommandError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/system/resources", dependencies=[Depends(require_bearer)])
 async def system_resources():
-    try: return adapter().resources()
-    except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        return adapter().resources()
+    except HDMCommandError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/system/software", dependencies=[Depends(require_bearer)])
 async def system_software():
-    try: return adapter().software()
-    except HDMCommandError as exc: raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        return adapter().software()
+    except HDMCommandError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/desktop/status", dependencies=[Depends(require_bearer)])
@@ -88,11 +137,46 @@ async def desktop_status():
     }
 
 
+@app.get("/api/v1/desktop/display", dependencies=[Depends(require_bearer)])
+async def desktop_display_status():
+    async with app.state.desktop_display_lock:
+        return await asyncio.to_thread(app.state.desktop_display.status)
+
+
+@app.post("/api/v1/desktop/display", dependencies=[Depends(require_bearer)])
+async def set_desktop_resolution(request: DesktopResolutionRequest):
+    async with app.state.desktop_display_lock:
+        try:
+            return await asyncio.to_thread(
+                app.state.desktop_display.set_resolution, request.resolution
+            )
+        except UnsupportedDesktopResolution as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except DesktopDisplayError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/desktop/metrics", dependencies=[Depends(require_bearer)])
+async def desktop_metrics():
+    return await app.state.desktop_traffic.snapshot()
+
+
+@app.post("/api/v1/desktop/bandwidth", dependencies=[Depends(require_bearer)])
+async def set_desktop_bandwidth(request: DesktopBandwidthRequest):
+    try:
+        return await app.state.desktop_traffic.set_limit(request.max_kbps)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/v1/desktop/session", dependencies=[Depends(require_bearer)])
 async def create_desktop_session():
     status = await desktop_status()
     if not status["available"]:
-        raise HTTPException(status_code=503, detail=status["reason"] or "Desktop streaming is unavailable")
+        raise HTTPException(
+            status_code=503,
+            detail=status["reason"] or "Desktop streaming is unavailable",
+        )
     try:
         ticket, ttl = app.state.desktop_tickets.issue()
     except RuntimeError as exc:
@@ -105,13 +189,26 @@ async def desktop_websocket(websocket: WebSocket):
     origin = websocket.headers.get("origin", "")
     host = websocket.headers.get("host", "")
     parsed_origin = urlsplit(origin)
-    if not origin or parsed_origin.scheme not in {"http", "https"} or parsed_origin.netloc.lower() != host.lower():
+    if (
+        not origin
+        or parsed_origin.scheme not in {"http", "https"}
+        or parsed_origin.netloc.lower() != host.lower()
+    ):
         await websocket.close(code=4403)
         return
 
-    offered = [item.strip() for item in websocket.headers.get("sec-websocket-protocol", "").split(",")]
-    ticket = next((item.removeprefix("hdm-ticket.") for item in offered
-                   if item.startswith("hdm-ticket.")), "")
+    offered = [
+        item.strip()
+        for item in websocket.headers.get("sec-websocket-protocol", "").split(",")
+    ]
+    ticket = next(
+        (
+            item.removeprefix("hdm-ticket.")
+            for item in offered
+            if item.startswith("hdm-ticket.")
+        ),
+        "",
+    )
     if "binary" not in offered or not app.state.desktop_tickets.consume(ticket):
         await websocket.close(code=4401)
         return
@@ -127,12 +224,16 @@ async def desktop_websocket(websocket: WebSocket):
         return
     await lock.acquire()
     writer = None
+    traffic_started = False
     try:
-        settings = app.state.settings
         await websocket.accept(subprotocol="binary")
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(settings.desktop_vnc_host, settings.desktop_vnc_port), timeout=3
+            asyncio.open_connection(settings.desktop_vnc_host, settings.desktop_vnc_port),
+            timeout=3,
         )
+        traffic = app.state.desktop_traffic
+        await traffic.start_session()
+        traffic_started = True
 
         async def browser_to_vnc():
             while True:
@@ -144,15 +245,21 @@ async def desktop_websocket(websocket: WebSocket):
                     raise ValueError("Only binary VNC frames are accepted")
                 writer.write(payload)
                 await writer.drain()
+                await traffic.record_incoming(len(payload))
 
         async def vnc_to_browser():
             while True:
-                payload = await reader.read(65536)
+                payload = await reader.read(traffic.CHUNK_BYTES)
                 if not payload:
                     return
+                await traffic.wait_for_outgoing(len(payload))
                 await websocket.send_bytes(payload)
+                await traffic.record_outgoing(len(payload))
 
-        tasks = [asyncio.create_task(browser_to_vnc()), asyncio.create_task(vnc_to_browser())]
+        tasks = [
+            asyncio.create_task(browser_to_vnc()),
+            asyncio.create_task(vnc_to_browser()),
+        ]
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
@@ -175,6 +282,8 @@ async def desktop_websocket(websocket: WebSocket):
             except (RuntimeError, OSError, WebSocketDisconnect):
                 pass
     finally:
+        if traffic_started:
+            await app.state.desktop_traffic.stop_session()
         if writer is not None:
             writer.close()
             try:

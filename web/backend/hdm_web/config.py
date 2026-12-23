@@ -1,6 +1,7 @@
 from __future__ import annotations
 import ipaddress
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +14,9 @@ class Settings:
     desktop_vnc_host: str = "127.0.0.1"
     desktop_vnc_port: int = 5901
     novnc_dir: Path = Path("/usr/share/novnc")
+    desktop_display: str = ":1"
+    desktop_display_output: str = ""
+    desktop_xauthority_file: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -35,4 +39,16 @@ class Settings:
         novnc_dir = Path(os.environ.get("HDM_WEB_NOVNC_DIR", "/usr/share/novnc"))
         if not novnc_dir.is_absolute():
             raise ValueError("HDM_WEB_NOVNC_DIR must be an absolute path")
-        return cls(executable, token_file, timeout, 1_048_576, vnc_host, vnc_port, novnc_dir)
+        desktop_display = os.environ.get("HDM_WEB_DISPLAY", ":1")
+        if not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", desktop_display):
+            raise ValueError("HDM_WEB_DISPLAY must be an X11 display number such as :1")
+        desktop_display_output = os.environ.get("HDM_WEB_DISPLAY_OUTPUT", "")
+        if desktop_display_output and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", desktop_display_output):
+            raise ValueError("HDM_WEB_DISPLAY_OUTPUT contains invalid characters")
+        xauthority_file = os.environ.get("HDM_WEB_XAUTHORITY_FILE", "")
+        if xauthority_file and not Path(xauthority_file).is_absolute():
+            raise ValueError("HDM_WEB_XAUTHORITY_FILE must be an absolute path")
+        return cls(
+            executable, token_file, timeout, 1_048_576, vnc_host, vnc_port,
+            novnc_dir, desktop_display, desktop_display_output, xauthority_file,
+        )
