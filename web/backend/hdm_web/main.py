@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 
 from .adapter import HDMCommandError, HDMReadOnlyAdapter
 from .auth import load_token, require_bearer
@@ -17,6 +17,7 @@ from .config import Settings
 from .desktop import DesktopTicketStore, can_connect_vnc, vnc_listener_is_loopback
 from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedDesktopResolution
 from .traffic import DesktopTrafficController
+from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
 
 
 @asynccontextmanager
@@ -39,6 +40,8 @@ async def lifespan(app: FastAPI):
         settings.desktop_xauthority_file,
     )
     app.state.desktop_traffic = DesktopTrafficController()
+    app.state.update_lock = asyncio.Lock()
+    app.state.update_task = None
     yield
 
 
@@ -71,6 +74,11 @@ class DesktopBandwidthRequest(BaseModel):
     max_kbps: StrictInt
 
 
+class UpdateInstallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: StrictBool
+
+
 @app.get("/api/v1/health")
 async def health():
     return {"service": "hdm-web-api", "api_version": "0.1.0", "status": "ok"}
@@ -78,6 +86,62 @@ async def health():
 
 def adapter() -> HDMReadOnlyAdapter:
     return app.state.adapter
+
+
+@app.get("/api/v1/update", dependencies=[Depends(require_bearer)])
+async def update_release_info():
+    settings = app.state.settings
+    version_file = settings.hdm_executable.resolve().parent / "VERSION"
+    if not version_file.is_file():
+        version_file = Path(__file__).resolve().parents[3] / "VERSION"
+    try:
+        return await asyncio.to_thread(latest_release, version_file)
+    except UpdateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/update/task", dependencies=[Depends(require_bearer)])
+async def update_task_status():
+    try:
+        return await asyncio.to_thread(privileged_status)
+    except UpdateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/update/rollback", status_code=202, dependencies=[Depends(require_bearer)])
+async def rollback_previous_release(request: UpdateInstallRequest):
+    if request.confirm is not True:
+        raise HTTPException(status_code=422, detail="Explicit confirmation is required.")
+    async with app.state.update_lock:
+        active = app.state.update_task
+        if active is not None and not active.done():
+            raise HTTPException(status_code=409, detail="An HDM update is already running.")
+        try:
+            state = await asyncio.to_thread(privileged_status)
+        except UpdateError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if state.get("status") == "running":
+            raise HTTPException(status_code=409, detail="An HDM update is already running.")
+        app.state.update_task = asyncio.create_task(asyncio.to_thread(start_rollback))
+    return {"status": "starting", "message": "Rollback to the previous installed release accepted."}
+
+
+@app.post("/api/v1/update/install", status_code=202, dependencies=[Depends(require_bearer)])
+async def install_latest_release(request: UpdateInstallRequest):
+    if request.confirm is not True:
+        raise HTTPException(status_code=422, detail="Explicit confirmation is required.")
+    async with app.state.update_lock:
+        active = app.state.update_task
+        if active is not None and not active.done():
+            raise HTTPException(status_code=409, detail="An HDM update is already running.")
+        try:
+            state = await asyncio.to_thread(privileged_status)
+        except UpdateError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if state.get("status") == "running":
+            raise HTTPException(status_code=409, detail="An HDM update is already running.")
+        app.state.update_task = asyncio.create_task(asyncio.to_thread(start_install))
+    return {"status": "starting", "message": "Stable release update accepted."}
 
 
 @app.get("/api/v1/system/overview", dependencies=[Depends(require_bearer)])

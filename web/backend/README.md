@@ -61,3 +61,12 @@ Provision the token file as a regular file owned by the dedicated API service ac
 - Public listener, user management, or browser token persistence.
 
 These are separate security milestones. Do not add arbitrary shell execution as a shortcut.
+
+
+## Restricted HDM online updater
+
+The API remains non-root. Online installation and rollback require the root-owned helper provisioned from the repository root:
+
+    sudo bash web/install-updater-agent.sh WEB_SERVICE_ACCOUNT
+
+Replace the placeholder with the account that runs the API. The generated sudoers entry allows only four exact helper operations. The helper validates the managed /opt/hdm/current symlink and root ownership before updating, uses the existing GitHub Release SHA256 and archive verification pipeline, keeps older release directories, and records a bounded log under /var/log/hdm/. Never add a wildcard sudo rule or expose arbitrary command execution.

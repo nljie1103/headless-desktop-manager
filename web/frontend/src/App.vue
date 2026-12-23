@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { chooseDesktopResolution, normalizeDesktopPixelRatio, shouldRestoreDesktopResolution } from './desktopSizing'
 
 type Json = Record<string, any>
-type Page = 'overview' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks'
+type Page = 'overview' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks' | 'updates'
 
 const page = ref<Page>('overview')
 const token = ref('')
@@ -15,6 +15,14 @@ const diagnosis = ref<Json | null>(null)
 const software = ref<Json | null>(null)
 const softwareLoading = ref(false)
 const softwareError = ref('')
+const updateInfo = ref<Json | null>(null)
+const updateTask = ref<Json | null>(null)
+const updateLoading = ref(false)
+const updateInstalling = ref(false)
+const updateError = ref('')
+const installedVersions = computed(() => updateTask.value?.versions ?? [])
+const canRollback = computed(() => installedVersions.value.some((item: Json) => !item.current))
+let updatePollTimer: ReturnType<typeof setInterval> | undefined
 const softwareQuery = ref('')
 const softwareView = ref<'apps' | 'packages'>('apps')
 const desktopStage = ref<HTMLElement | null>(null)
@@ -70,6 +78,7 @@ const nav = [
   { id: 'rustdesk', label: '远程访问', icon: '⌁', group: '系统管理' },
   { id: 'diagnosis', label: '诊断中心', icon: '⌕', group: '维护' },
   { id: 'tasks', label: '任务中心', icon: '≡', group: '维护' },
+  { id: 'updates', label: '在线更新', icon: '⇧', group: '维护' },
 ] as const
 
 const system = computed(() => overview.value?.system ?? {})
@@ -249,6 +258,7 @@ onBeforeUnmount(() => {
   desktopResizeObserver = undefined
   clearDesktopAutoResize()
   stopResourcePolling()
+  stopUpdatePolling()
   disconnectDesktop()
   if (desktopStatsTimer) clearInterval(desktopStatsTimer)
 })
@@ -739,12 +749,106 @@ async function loadSoftware() {
     softwareLoading.value = false
   }
 }
+async function loadUpdateInfo() {
+  if (!connected.value) return
+  updateLoading.value = true
+  updateError.value = ''
+  try {
+    updateInfo.value = await api('/api/v1/update') as Json
+  } catch (e) {
+    updateError.value = e instanceof Error ? e.message : '检查更新失败。'
+  } finally {
+    updateLoading.value = false
+  }
+}
+async function refreshUpdateTask() {
+  if (!connected.value) return
+  try {
+    const previousUpdatedAt = updateTask.value?.updated_at
+    updateTask.value = await api('/api/v1/update/task') as Json
+    if (updateTask.value.status === 'running') startUpdatePolling()
+    else {
+      stopUpdatePolling()
+      if (updateTask.value.status === 'success' && updateTask.value.updated_at !== previousUpdatedAt) {
+        void loadUpdateInfo()
+        void loadData()
+      }
+    }
+  } catch (e) {
+    updateError.value = e instanceof Error ? e.message : '读取更新任务失败。'
+  }
+}
+function startUpdatePolling() {
+  if (updatePollTimer) return
+  updatePollTimer = setInterval(() => { void refreshUpdateTask() }, 2500)
+}
+function stopUpdatePolling() {
+  if (updatePollTimer) clearInterval(updatePollTimer)
+  updatePollTimer = undefined
+}
+async function copyUpdateDigest() {
+  const digest = String(updateInfo.value?.sha256 ?? '')
+  if (!digest || !navigator.clipboard?.writeText) return
+  try {
+    await navigator.clipboard.writeText(digest)
+  } catch {
+    updateError.value = '无法访问剪贴板，请手动复制 SHA256。'
+  }
+}
+async function rollbackPreviousRelease() {
+  if (updateInstalling.value) return
+  const previous = (updateTask.value?.versions ?? []).find((item: Json) => !item.current)
+  if (!previous) {
+    updateError.value = '没有可回滚的历史版本。'
+    return
+  }
+  const confirmed = window.confirm(
+    '确定将 HDM 从当前版本回滚到 v' + previous.version + '？只切换 HDM 管理器代码，不会更改系统桌面或 RustDesk。'
+  )
+  if (!confirmed) return
+  updateInstalling.value = true
+  updateError.value = ''
+  try {
+    await api('/api/v1/update/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    })
+    await refreshUpdateTask()
+    startUpdatePolling()
+  } catch (e) {
+    updateError.value = e instanceof Error ? e.message : '无法启动回滚。'
+  } finally {
+    updateInstalling.value = false
+  }
+}
+async function installLatestRelease() {
+  if (!updateInfo.value?.update_available || updateInstalling.value) return
+  const confirmed = window.confirm(
+    '确定将 HDM 更新到 v' + updateInfo.value.latest_version + '？此操作只更新 HDM 管理器代码，不会更新 Ubuntu、GNOME 或 RustDesk。旧版本目录会保留。'
+  )
+  if (!confirmed) return
+  updateInstalling.value = true
+  updateError.value = ''
+  try {
+    await api('/api/v1/update/install', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    })
+    await refreshUpdateTask()
+    startUpdatePolling()
+  } catch (e) {
+    updateError.value = e instanceof Error ? e.message : '无法启动更新。'
+  } finally {
+    updateInstalling.value = false
+  }
+}
 function selectPage(id: Page) {
   if (page.value === 'desktop' && id !== 'desktop') disconnectDesktop()
   page.value = id
   if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
   if (id === 'software' && !software.value && connected.value) void loadSoftware()
   if (id === 'desktop') void loadDesktopStatus()
+  if (id === 'updates' && connected.value) { void loadUpdateInfo(); void refreshUpdateTask() }
 }
 </script>
 
@@ -765,7 +869,7 @@ function selectPage(id: Page) {
     <main class="main">
       <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><div class="avatar">HD</div></div></header>
       <section class="content">
-        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
+        <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
         <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>连接到 HDM 主机</h2><p>输入在服务器上安全配置的 Web API 访问令牌。令牌仅保存在当前页面内存中。</p></div><div class="connect-form"><el-input v-model="token" type="password" show-password placeholder="HDM Web access token" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">连接主机</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
 
@@ -947,7 +1051,48 @@ function selectPage(id: Page) {
 
           <template v-else-if="page === 'rustdesk'"><section class="panel full-panel"><div class="panel-heading"><div><h3>RustDesk 客户端</h3><p>服务运行状态不等于外部远程连接成功</p></div></div><div class="detail-grid"><div><small>服务状态</small><b>{{ statusLabel(rustdesk.service) }}</b></div><div><small>外部连接</small><b>未实测</b></div><div><small>认证状态</small><b>未实测</b></div><div><small>HDM 版本</small><b>v{{ version }}</b></div></div></section></template>
 
-          <template v-else><section class="panel full-panel"><div class="panel-heading"><div><h3>任务中心</h3><p>后台任务与实时日志将在后续里程碑加入</p></div><span class="section-tag">PLANNED</span></div><div class="empty-large"><span>≡</span><b>任务中心正在建设中</b><p>后续支持后台安装、进度推送、日志留存、失败恢复和任务互斥。</p></div></section></template>
+          <template v-else-if="page === 'updates'">
+            <section class="panel full-panel update-panel">
+              <div class="panel-heading">
+                <div><h3>HDM 在线更新</h3><p>仅检查并安装 GitHub 最新正式 Release，不会自动安装开发分支代码。</p></div>
+                <span class="section-tag">STABLE CHANNEL</span>
+              </div>
+              <div v-if="updateError" class="error-banner">{{ updateError }}</div>
+              <div class="update-version-grid">
+                <div><small>当前安装版本</small><b>v{{ updateTask?.current_version ?? updateInfo?.current_version ?? version }}</b></div>
+                <div><small>最新正式版本</small><b>{{ updateInfo?.latest_version ? 'v' + updateInfo.latest_version : '—' }}</b></div>
+                <div><small>安装包大小</small><b>{{ updateInfo?.asset_size ? formatBytes(updateInfo.asset_size) : '—' }}</b></div>
+                <div><small>完整性校验</small><b>{{ updateInfo?.integrity ?? '等待检查' }}</b></div>
+              </div>
+              <div class="update-actions">
+                <el-button :loading="updateLoading" :disabled="updateInstalling || updateTask?.status === 'running'" @click="loadUpdateInfo">检查更新</el-button>
+                <el-button type="primary" :loading="updateInstalling" :disabled="!updateInfo?.update_available || updateTask?.status === 'running'" @click="installLatestRelease">下载并安装正式版</el-button>
+                <el-button :loading="updateInstalling" :disabled="updateTask?.status === 'running' || !canRollback" @click="rollbackPreviousRelease">回滚到上一版本</el-button>
+                <span v-if="updateInfo && !updateInfo.update_available" class="update-current">当前已是最新正式版</span>
+                <span v-else-if="updateInfo?.update_available" class="update-available">发现新版本</span>
+              </div>
+              <div v-if="updateInfo" class="update-release-notes">
+                <div class="update-section-title"><b>{{ updateInfo.release_name }}</b><small>{{ updateInfo.published_at ? new Date(updateInfo.published_at).toLocaleString() : '' }}</small></div>
+                <pre>{{ updateInfo.release_notes || '此版本没有提供更新说明。' }}</pre>
+                <div class="update-integrity"><span>SHA256</span><code>{{ updateInfo.sha256 }}</code><button @click="copyUpdateDigest">复制</button></div>
+              </div>
+              <div class="update-task">
+                <div class="update-section-title"><b>已安装版本</b><small>旧版本目录保留，可回滚</small></div>
+                <div v-if="installedVersions.length" class="update-version-history">
+                  <div v-for="item in installedVersions" :key="item.tag"><b>v{{ item.version }}</b><span>{{ item.current ? '当前使用' : '可回滚' }}</span></div>
+                </div>
+                <div v-else class="update-history-empty">尚未读取到已安装版本记录。</div>
+              </div>
+              <div class="update-task">
+                <div class="update-section-title"><b>更新任务</b><span class="status-pill" :class="updateTask?.status === 'success' ? 'good' : updateTask?.status === 'failed' ? 'bad' : updateTask?.status === 'running' ? 'warning' : 'muted'">{{ updateTask?.status === 'success' ? '已完成' : updateTask?.status === 'failed' ? '失败' : updateTask?.status === 'running' ? '正在更新' : '尚未执行' }}</span></div>
+                <p>{{ updateTask?.message ?? '检查更新后，可在此处启动安装并查看任务日志。' }}</p>
+                <pre class="update-log">{{ updateTask?.log_tail || '暂无更新日志。' }}</pre>
+                <small>更新包必须通过 GitHub Release SHA256 校验及归档安全检查；失败时不会主动切换到未经验证的代码。更新不会重启当前 Web API 服务。</small>
+              </div>
+            </section>
+          </template>
+
+          <template v-else-if="page === 'tasks'"><section class="panel full-panel"><div class="panel-heading"><div><h3>任务中心</h3><p>后台任务与实时日志将在后续里程碑加入</p></div><span class="section-tag">PLANNED</span></div><div class="empty-large"><span>≡</span><b>任务中心正在建设中</b><p>后续支持后台安装、进度推送、日志留存、失败恢复和任务互斥。</p></div></section></template>
         </template>
         <footer class="footer">HDM · Headless Desktop Manager <span>安全优先 · 本地优先 · 可恢复</span></footer>
       </section>

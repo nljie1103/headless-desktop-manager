@@ -145,7 +145,7 @@ hdm_update_trusted_digest() {
   [[ -r $manifest ]] || return 1
   awk -F '\t' -v t="$tag" -v d="$digest" '$1==t && $2==d {ok=1}END{exit !ok}' "$manifest"
 }
-hdm_update_install() {
+_hdm_update_install_unlocked() {
   local mode=${1:-latest} tag=${2:-} meta mtag asset digest url asset_id file staging release_dir
   local base=${HDM_UPDATE_BASE:-/opt/hdm}
   hdm_root || return 1
@@ -194,6 +194,26 @@ hdm_update_install() {
     return 1
   fi
   hdm_info "HDM 已切换至 $mtag。旧版本目录保留，支持回滚。"
+}
+hdm_update_install() {
+  hdm_root || return 1
+  if [[ ${HDM_UPDATE_LOCK_HELD:-0} == 1 ]]; then
+    _hdm_update_install_unlocked "$@"
+    return $?
+  fi
+  local base=${HDM_UPDATE_BASE:-/opt/hdm} lock_fd result=0
+  command -v flock >/dev/null 2>&1 || { hdm_warn '缺少 flock，无法安全锁定更新操作。'; return 1; }
+  [[ $base == /* && $base != / && $base != *..* ]] || { hdm_warn '非法 HDM 更新目录。'; return 1; }
+  mkdir -p "$base" || return 1
+  exec {lock_fd}>"$base/.update.lock" || return 1
+  if ! flock -n "$lock_fd"; then
+    hdm_warn '另一个 HDM 更新或回滚任务正在运行。'
+    exec {lock_fd}>&-
+    return 1
+  fi
+  _hdm_update_install_unlocked "$@" || result=$?
+  exec {lock_fd}>&-
+  return "$result"
 }
 hdm_update_rollback() {
   local version target

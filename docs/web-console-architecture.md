@@ -32,7 +32,7 @@ A later privileged agent may be introduced over a permission-restricted Unix dom
 | POST | /api/v1/desktop/session | Bearer | Issue a 30-second, single-use desktop WebSocket ticket |
 | WS | /api/v1/desktop/ws | Same-origin + single-use subprotocol ticket | Binary VNC-to-WebSocket bridge; one interactive connection at a time |
 
-There are deliberately no system-management write endpoints in this milestone; the desktop WebSocket is the only interactive input channel. The software inventory deliberately omits desktop Exec command lines; future launch actions must resolve a validated desktop ID through a constrained agent. The resources endpoint uses a dedicated bounded read-only sampler and is polled by the browser every three seconds; the slower full diagnostic snapshot is not repeatedly executed for live charts.
+System-management writes remain narrowly scoped. The online updater is the only privileged maintenance operation: authenticated typed API routes call a root-owned helper through exact sudoers command entries. The helper accepts only fixed status, versions, install-release, and rollback-previous operations; it accepts no caller-selected shell, path, tag, URL, or environment. It reuses the existing release SHA256/archive verification and atomic version-switch logic. The desktop WebSocket remains the only interactive input channel. The software inventory deliberately omits desktop Exec command lines; future launch actions must resolve a validated desktop ID through a constrained agent. The resources endpoint uses a dedicated bounded read-only sampler and is polled by the browser every three seconds; the slower full diagnostic snapshot is not repeatedly executed for live charts.
 
 ## Security requirements
 
@@ -44,7 +44,7 @@ There are deliberately no system-management write endpoints in this milestone; t
 6. CLI execution uses an argument array, shell=False, fixed read-only argument allowlist, minimal environment, bounded timeout and bounded output.
 7. Raw stderr, secrets, RustDesk credentials, and arbitrary command output are never returned to the browser.
 8. No unrestricted sudoers entry is permitted.
-9. Future write actions require task persistence, operation locks, audit records, typed parameters, risk tiers, explicit confirmation for destructive actions, and rollback integration.
+9. The updater requires a single-operation lock, bounded persistent logs, fixed operation names, typed confirmation, exact sudoers rules, safe release-path validation, and a rollback-to-previous-version action. Future write actions require the same controls plus task persistence and risk tiers.
 
 ## Browser desktop security and runtime
 
