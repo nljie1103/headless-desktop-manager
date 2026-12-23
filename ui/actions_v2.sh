@@ -235,25 +235,39 @@ hdm_v2_uninstall_preview() {
   fi
   printf '  当前版本：%s\n' "$(cat "$installed/VERSION")"
   printf '  将移除：HDM 命令入口与 current 版本链接。\n'
+  if [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service || -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater || -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater || -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]; then
+    printf '  将停止并移除：HDM Web 服务单元与 HDM 专用 updater sudoers 入口。\n'
+  fi
   printf '  保留：%s/releases/ 中的历史版本。\n' "$base"
-  printf '  保留：/etc/hdm、/var/lib/hdm、/var/cache/hdm、/var/log/hdm。\n'
+  printf '  保留：/etc/hdm（含登录密码哈希）、/var/lib/hdm、/var/lib/hdm-web、/var/cache/hdm、/var/log/hdm。\n'
   printf '  不处理：Xorg、GNOME、XFCE、MATE、GDM3、LightDM、RustDesk 及其服务。\n'
   printf '  安装目录保留用于恢复；之后可再次运行 install.sh 恢复管理器。\n'
 }
 hdm_v2_uninstall() {
   hdm_root && hdm_guard_platform || return 1
-  hdm_v2_uninstall_preview || return $?
-  hdm_confirm '确认移除 HDM 菜单启动入口？安装版本、配置和日志仍会保留。' || {
-    hdm_warn '已取消 HDM 管理器卸载。'
-    return 2
-  }
-  # Revalidate paths after the confirmation to prevent stale/symlink targets.
-  hdm_v2_uninstall_preview >/dev/null || return $?
+  if [[ ${HDM_QUICK_APPROVED:-0} == 1 ]]; then
+    hdm_v2_uninstall_preview >/dev/null || return $?
+  else
+    hdm_v2_uninstall_preview || return $?
+    hdm_confirm '确认移除 HDM 菜单启动入口？安装版本、配置和日志仍会保留。' || {
+      hdm_warn '已取消 HDM 管理器卸载。'
+      return 2
+    }
+    # Revalidate paths after the confirmation to prevent stale/symlink targets.
+    hdm_v2_uninstall_preview >/dev/null || return $?
+  fi
   local base=$HDM_V2_INSTALL_BASE cmd=$HDM_V2_COMMAND_PATH
+  if [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service || -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater || -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater || -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]; then
+    [[ -x $HDM_ROOT/web/uninstall-console-service.sh ]] || {
+      hdm_warn '找不到 Web Console 卸载器，拒绝删除 current 指针以免留下孤立服务。'
+      return 1
+    }
+    bash "$HDM_ROOT/web/uninstall-console-service.sh" || return 1
+  fi
   if [[ -L $cmd ]]; then rm -- "$cmd" || return 1; fi
   [[ -L $base/current ]] && rm -- "$base/current"
   HDM_UNINSTALLED=1
-  printf 'HDM 菜单入口已卸载。历史版本、配置、日志和所有桌面软件保持不变。\n'
+  printf 'HDM 菜单入口已卸载。Web 服务已停止；历史版本、配置、日志和所有桌面软件保持不变。\n'
   printf '重新安装可从已下载源码目录执行 sudo bash install.sh --local。\n'
 }
 

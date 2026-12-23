@@ -51,6 +51,11 @@ hdm_simple_menu() {
             local active_root
             active_root=$(readlink -f -- "${HDM_UPDATE_BASE:-/opt/hdm}/current" 2>/dev/null) || active_root=''
             if [[ -n $active_root && -f $active_root/hdm.sh && $active_root != "$HDM_ROOT" ]]; then
+              if [[ -x $active_root/web/install-console-service.sh && -d /run/systemd/system ]]; then
+                if ! bash "$active_root/web/install-console-service.sh"; then
+                  hdm_warn 'HDM 核心已更新，但 Web 控制台服务更新或健康检查失败；请检查 systemctl status hdm-web.service。'
+                fi
+              fi
               exec bash "$active_root/hdm.sh"
             fi
           fi
@@ -83,12 +88,17 @@ hdm_simple_menu() {
 }
 
 hdm_console_config() {
-  if [[ ! -f ${HDM_ETC:-/etc/hdm}/web-console.env ]]; then
-    printf 'Web 控制台服务尚未完成系统级安装，当前没有可修改的控制台端口或登录账户配置。\n'
-    printf '请勿在此处创建未被服务读取的配置；控制台服务安装与认证配置将在下一阶段接通。\n'
-    return 2
+  if [[ $EUID -ne 0 ]]; then
+    hdm_warn '控制台配置需要 root 权限，请使用 sudo hdm。'
+    return 1
   fi
-  printf '检测到 Web 控制台配置文件，但当前版本尚未提供安全的交互式修改器。\n'
-  printf '为避免误改认证信息，暂不直接编辑该文件。\n'
-  return 2
+  if [[ ! -f /etc/systemd/system/hdm-web.service ]]; then
+    hdm_warn 'Web 控制台服务尚未安装，请先完成 HDM 安装。'
+    return 1
+  fi
+  if [[ ! -f $HDM_ROOT/web/console-admin.py ]]; then
+    hdm_warn '控制台配置程序不存在，请先更新 HDM。'
+    return 1
+  fi
+  python3 "$HDM_ROOT/web/console-admin.py"
 }

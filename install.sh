@@ -35,7 +35,7 @@ hdm_bootstrap_confirm() {
   [[ $answer == y || $answer == Y ]]
 }
 if [[ $INSTALL_NOW != 1 && -t 0 && -t 1 && ${HDM_NO_MENU:-0} != 1 ]]; then
-  current_version='尚未安装'
+  current_version="v$VERSION"
   if [[ -r /opt/hdm/current/VERSION ]]; then current_version="v$(cat /opt/hdm/current/VERSION)"; fi
   printf '\nHDM Headless Desktop Manager\n'
   printf '管理菜单\n'
@@ -62,7 +62,12 @@ if [[ $INSTALL_NOW != 1 && -t 0 && -t 1 && ${HDM_NO_MENU:-0} != 1 ]]; then
       case "$selection" in
         2)
           hdm_bootstrap_confirm || { printf '已取消。\n'; exit 0; }
-          exec env HDM_QUICK_APPROVED=1 /usr/local/bin/hdm --update-release
+          env HDM_QUICK_APPROVED=1 /usr/local/bin/hdm --update-release
+          active_root=$(readlink -f /opt/hdm/current)
+          if [[ -x $active_root/web/install-console-service.sh && -d /run/systemd/system ]] && command -v apt-get >/dev/null 2>&1; then
+            bash "$active_root/web/install-console-service.sh" || echo "Web Console 更新失败，请检查 systemctl status hdm-web.service。" >&2
+          fi
+          exec bash "$active_root/hdm.sh"
           ;;
         3) exec /usr/local/bin/hdm --console-config ;;
         4)
@@ -143,6 +148,13 @@ if [[ -e $TARGET ]]; then
   else
     echo "HDM v$VERSION 已安装"
   fi
+  if [[ $(readlink -f /opt/hdm/current 2>/dev/null) == "$TARGET" && -x $TARGET/web/install-console-service.sh && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    bash "$TARGET/web/install-console-service.sh"
+  elif [[ $(readlink -f /opt/hdm/current 2>/dev/null) != "$TARGET" ]]; then
+    echo "该版本不是当前活动版本，未更改 Web Console 服务。" >&2
+  else
+    echo "当前系统未检测到可用的 systemd；HDM 核心已安装，Web Console 常驻服务暂不部署。" >&2
+  fi
   hdm_open_after_install
   exit 0
 fi
@@ -155,5 +167,10 @@ chmod +x "$TARGET/hdm.sh" "$TARGET/install.sh"
 ln -s "$TARGET" "/opt/hdm/.current.$$"
 mv -Tf "/opt/hdm/.current.$$" /opt/hdm/current
 ln -sfn /opt/hdm/current/hdm.sh /usr/local/bin/hdm
+if [[ -x $TARGET/web/install-console-service.sh && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  bash "$TARGET/web/install-console-service.sh"
+else
+  echo "当前系统未检测到可用的 systemd；HDM 核心已安装，Web Console 常驻服务暂不部署。" >&2
+fi
 printf 'HDM v%s 安装成功\n' "$VERSION"
 hdm_open_after_install

@@ -6,7 +6,9 @@ type Json = Record<string, any>
 type Page = 'overview' | 'desktop-env' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks' | 'updates'
 
 const page = ref<Page>('overview')
-const token = ref('')
+const loginUsername = ref('admin')
+const loginPassword = ref('')
+const insecureRemoteAccess = ref(false)
 const connected = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -154,22 +156,21 @@ function statusClass(value: unknown) {
 }
 async function api(path: string, options: RequestInit = {}): Promise<Json | Json[]> {
   const headers = new Headers(options.headers)
-  headers.set('Authorization', 'Bearer ' + token.value)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const response = await fetch(path, { ...options, headers })
-  if (response.status === 401) throw new Error('认证失败，请检查访问令牌。')
+  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' })
+  if (response.status === 401) throw new Error('登录已过期，请重新登录。')
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'API 请求失败：' + response.status)
   return response.json()
 }
 async function refreshResources() {
-  if (!connected.value || !token.value.trim()) return
+  if (!connected.value) return
   try {
     const snapshot = await api('/api/v1/system/resources') as Json
     liveResources.value = snapshot
     const value = Number(snapshot.cpu?.usage_percent)
     if (Number.isFinite(value)) resourceHistory.value = [...resourceHistory.value, value].slice(-36)
   } catch (e) {
-    if (e instanceof Error && e.message.includes('认证失败')) {
+    if (e instanceof Error && e.message.includes('登录已过期')) {
       connected.value = false
       stopResourcePolling()
       error.value = e.message
@@ -215,13 +216,13 @@ function handleDesktopPageHide() {
   const original = desktopSyncOriginalResolution.value
   const managed = desktopLastManagedResolution.value
   const current = String(desktopDisplayInfo.value?.current ?? '')
-  if (!token.value || !shouldRestoreDesktopResolution(original, managed, current)) return
+  if (!connected.value || !shouldRestoreDesktopResolution(original, managed, current)) return
   try {
     void fetch('/api/v1/desktop/display', {
       method: 'POST',
       keepalive: true,
+      credentials: 'same-origin',
       headers: {
-        Authorization: 'Bearer ' + token.value,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ resolution: original, expected_current: managed }),
@@ -243,6 +244,8 @@ watch(desktopViewport, (element, previous) => {
 }, { flush: 'post' })
 onMounted(() => {
   updateDesktopPixelRatio()
+  insecureRemoteAccess.value = location.protocol !== 'https:'
+    && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
   document.addEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.addEventListener('resize', handleDesktopWindowResize, { passive: true })
   window.addEventListener('pagehide', handleDesktopPageHide)
@@ -253,6 +256,7 @@ onMounted(() => {
     })
     if (desktopViewport.value) desktopResizeObserver.observe(desktopViewport.value)
   }
+  void restoreSession()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', handleDesktopFullscreenChange)
@@ -267,11 +271,44 @@ onBeforeUnmount(() => {
   if (desktopStatsTimer) clearInterval(desktopStatsTimer)
 })
 
+async function restoreSession() {
+  try {
+    const response = await fetch('/api/v1/auth/session', { credentials: 'same-origin' })
+    if (!response.ok) return
+    const session = await response.json()
+    if (typeof session.username === 'string') loginUsername.value = session.username
+    connected.value = true
+    await loadData()
+  } catch {
+    connected.value = false
+  }
+}
+
 async function loadData() {
-  if (!token.value.trim()) { error.value = '请输入 HDM Web 访问令牌。'; return }
+  if (!connected.value && insecureRemoteAccess.value) {
+    error.value = '请先通过 HTTPS 反向代理访问控制台，再进行登录。'
+    return
+  }
+  if (!connected.value && (!loginUsername.value.trim() || !loginPassword.value)) {
+    error.value = '请输入登录用户名和密码。'
+    return
+  }
   loading.value = true
   error.value = ''
   try {
+    if (!connected.value) {
+      const loginResponse = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: loginUsername.value.trim(), password: loginPassword.value }),
+      })
+      if (!loginResponse.ok) {
+        const detail = (await loginResponse.json().catch(() => ({}))).detail
+        throw new Error(detail ?? (loginResponse.status === 429 ? '登录尝试过于频繁，请稍后重试。' : '登录失败，请检查用户名和密码。'))
+      }
+      loginPassword.value = ''
+    }
     const [status, findingsResult, stages, resourcesResult] = await Promise.all([
       api('/api/v1/system/overview'),
       api('/api/v1/system/diagnosis'),
@@ -294,6 +331,27 @@ async function loadData() {
     loading.value = false
   }
 }
+async function logout() {
+  try {
+    await api('/api/v1/auth/logout', { method: 'POST' })
+  } catch {
+    // Local state is cleared even if the session has already expired.
+  }
+  connected.value = false
+  stopResourcePolling()
+  disconnectDesktop()
+  clearLoginPassword()
+  overview.value = null
+  diagnosis.value = null
+  software.value = null
+  liveResources.value = null
+  error.value = ''
+  page.value = 'overview'
+}
+function clearLoginPassword() {
+  loginPassword.value = ''
+}
+
 function clearDesktopSyncSnapshot() {
   desktopSyncOriginalResolution.value = null
   desktopLastManagedResolution.value = null
@@ -447,7 +505,7 @@ async function refreshDesktopStats() {
     desktopStreamStats.value = stats
     desktopBandwidthLimit.value = Number(stats.limit_kbps ?? 0)
   } catch (e) {
-    if (e instanceof Error && e.message.includes('认证失败')) {
+    if (e instanceof Error && e.message.includes('登录已过期')) {
       connected.value = false
       stopResourcePolling()
       disconnectDesktop()
@@ -481,9 +539,9 @@ async function connectDesktop() {
     if (!status.available) throw new Error(status.reason || '浏览器桌面当前不可用')
     const response = await fetch('/api/v1/desktop/session', {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + token.value },
+      credentials: 'same-origin',
     })
-    if (response.status === 401) throw new Error('认证失败，请重新连接 HDM。')
+    if (response.status === 401) throw new Error('登录已过期，请重新登录。')
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? '创建桌面会话失败：' + response.status)
     const session = await response.json()
     const novncModuleUrl: string = '/novnc/core/rfb.js'
@@ -884,11 +942,11 @@ function selectPage(id: Page) {
     </aside>
 
     <main class="main">
-      <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><div class="avatar">HD</div></div></header>
+      <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><button v-if="connected" class="avatar logout-avatar" title="退出登录" @click="logout">退出</button></div></header>
       <section class="content">
         <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
-        <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>连接到 HDM 主机</h2><p>输入在服务器上安全配置的 Web API 访问令牌。令牌仅保存在当前页面内存中。</p></div><div class="connect-form"><el-input v-model="token" type="password" show-password placeholder="HDM Web access token" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">连接主机</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
+        <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>登录 HDM 控制台</h2><p>使用服务器上配置的控制台用户名和密码。登录会话采用 HttpOnly Cookie，不会将密码或会话令牌保存在浏览器本地存储。</p></div><div class="connect-form auth-connect-form"><el-input v-model="loginUsername" autocomplete="username" placeholder="登录用户名" @keyup.enter="loadData" /><el-input v-model="loginPassword" type="password" show-password autocomplete="current-password" placeholder="登录密码" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">登录控制台</el-button></div><div v-if="insecureRemoteAccess" class="error-banner auth-transport-warning">当前使用 HTTP 访问。生产环境请配置 HTTPS 反向代理；安全登录 Cookie 不会在公网 HTTP 页面中使用。</div><div v-if="error" class="error-line">{{ error }}</div></div>
 
         <template v-else>
           <div v-if="error" class="error-banner">{{ error }}</div>
@@ -977,7 +1035,7 @@ function selectPage(id: Page) {
               </div>
               <div ref="desktopStage" class="desktop-stage">
                 <div class="desktop-toolbar">
-                  <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 访问令牌保护</span></div>
+                  <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 登录会话保护</span></div>
                   <div class="desktop-toolbar-actions">
                     <el-button v-if="!desktopConnected" type="primary" :loading="desktopConnecting" :disabled="desktopStatus?.available === false" @click="connectDesktop">连接桌面</el-button>
                     <el-button v-else @click="desktopCtrlAltDel">Ctrl + Alt + Del</el-button>
@@ -1063,7 +1121,7 @@ function selectPage(id: Page) {
                 <el-input v-model="desktopPassword" type="password" show-password placeholder="VNC 会话密码" />
                 <el-button type="primary" native-type="submit" :disabled="!desktopPassword">提交密码</el-button>
               </form>
-              <div class="desktop-security-note"><b>连接安全</b><span>VNC 仅允许本机回环连接；浏览器必须先通过 HDM Bearer 认证，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。剪贴板只在用户点击按钮并获得浏览器权限后传输文本，不会自动同步。</span></div>
+              <div class="desktop-security-note"><b>连接安全</b><span>VNC 仅允许本机回环连接；浏览器必须先通过 HDM 用户名和密码登录，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。剪贴板只在用户点击按钮并获得浏览器权限后传输文本，不会自动同步。</span></div>
               <div class="desktop-detail-grid">
                 <div><small>noVNC 浏览器组件</small><b>{{ desktopStatus?.novnc_available ? '已安装' : '未安装' }}</b></div>
                 <div><small>本机 VNC 服务</small><b>{{ desktopStatus?.vnc_available ? '正在监听' : '未运行' }}</b></div>

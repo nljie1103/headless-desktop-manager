@@ -1,18 +1,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from .adapter import HDMCommandError, HDMReadOnlyAdapter
-from .auth import load_token, require_bearer
+from .auth import (
+    SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    SessionStore,
+    load_auth_config,
+    load_token,
+    require_bearer,
+    require_same_origin,
+    verify_password,
+)
 from .config import Settings
 from .desktop import DesktopTicketStore, can_connect_vnc, vnc_listener_is_loopback
 from .desktop_inventory import DesktopInventoryError, detect_desktop_environment
@@ -27,10 +39,16 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("HDM Web API must never run as root")
     settings = Settings.from_env()
     try:
-        load_token(settings.token_file)
+        if settings.auth_file.exists() or settings.auth_file.is_symlink():
+            load_auth_config(settings.auth_file)
+        else:
+            load_token(settings.token_file)
     except (RuntimeError, ValueError) as exc:
-        raise RuntimeError("Provision a private HDM Web token before starting the API") from exc
+        raise RuntimeError("Provision a valid private HDM Web authentication file before starting the API") from exc
     app.state.settings = settings
+    app.state.sessions = SessionStore()
+    app.state.login_attempts = defaultdict(deque)
+    app.state.login_lock = asyncio.Lock()
     app.state.adapter = HDMReadOnlyAdapter(settings)
     app.state.desktop_tickets = DesktopTicketStore()
     app.state.desktop_lock = asyncio.Lock()
@@ -64,6 +82,12 @@ app.add_middleware(
 )
 
 
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: StrictStr = Field(min_length=3, max_length=32)
+    password: StrictStr = Field(min_length=1, max_length=1024)
+
+
 class DesktopResolutionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     resolution: StrictStr
@@ -78,6 +102,77 @@ class DesktopBandwidthRequest(BaseModel):
 class UpdateInstallRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirm: StrictBool
+
+
+
+
+@app.post("/api/v1/auth/login")
+async def login(request: LoginRequest, http_request: Request):
+    require_same_origin(http_request)
+    client_ip = http_request.client.host if http_request.client else "unknown"
+    async with app.state.login_lock:
+        if client_ip not in app.state.login_attempts and len(app.state.login_attempts) >= 1024:
+            oldest = next(iter(app.state.login_attempts))
+            app.state.login_attempts.pop(oldest, None)
+        attempts = app.state.login_attempts[client_ip]
+        now = time.monotonic()
+        while attempts and attempts[0] <= now - 300:
+            attempts.popleft()
+        if len(attempts) >= 5:
+            raise HTTPException(status_code=429, detail="登录尝试过于频繁，请 5 分钟后重试。")
+        attempts.append(now)
+        settings = app.state.settings
+        valid = await asyncio.to_thread(
+            verify_password, request.username, request.password, settings.auth_file
+        )
+        if not valid:
+            raise HTTPException(status_code=401, detail="用户名或密码错误。")
+        attempts.clear()
+        session = app.state.sessions.issue(request.username)
+    response = Response(
+        content='{"authenticated":true}',
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=session,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=settings.cookie_secure or http_request.url.scheme == "https",
+        samesite="strict",
+        path="/",
+    )
+    return response
+
+
+@app.get("/api/v1/auth/session", dependencies=[Depends(require_bearer)])
+async def auth_session(http_request: Request):
+    token = http_request.cookies.get(SESSION_COOKIE)
+    username = app.state.sessions.username(token) if token else "token-authenticated"
+    return Response(
+        content=json.dumps({"authenticated": True, "username": username}),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/v1/auth/logout", dependencies=[Depends(require_bearer)])
+async def logout(http_request: Request):
+    app.state.sessions.revoke(http_request.cookies.get(SESSION_COOKIE))
+    response = Response(
+        content='{"authenticated":false}',
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+    response.delete_cookie(
+        key=SESSION_COOKIE,
+        path="/",
+        httponly=True,
+        secure=app.state.settings.cookie_secure or http_request.url.scheme == "https",
+        samesite="strict",
+    )
+    return response
 
 
 @app.get("/api/v1/health")
@@ -374,6 +469,20 @@ async def desktop_websocket(websocket: WebSocket):
         lock.release()
 
 
+@app.api_route("/api/{unknown_api_path:path}", methods=["GET", "HEAD"])
+async def reject_unknown_api_read(unknown_api_path: str):
+    raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.api_route("/{unknown_path:path}", methods=["POST", "PUT", "PATCH", "DELETE"])
+async def reject_unknown_mutation(unknown_path: str):
+    raise HTTPException(status_code=404, detail="Not found")
+
+
 _novnc_dir = Path(os.environ.get("HDM_WEB_NOVNC_DIR", "/usr/share/novnc"))
 if (_novnc_dir / "core" / "rfb.js").is_file():
     app.mount("/novnc", StaticFiles(directory=str(_novnc_dir), html=False), name="novnc")
+
+_frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if (_frontend_dir / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")

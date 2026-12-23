@@ -121,6 +121,31 @@ def status() -> int:
     return 0
 
 
+def schedule_web_service_restart() -> bool:
+    service_unit = Path("/etc/systemd/system/hdm-web.service")
+    if not service_unit.is_file():
+        return False
+    result = subprocess.run(
+        [
+            "/usr/bin/systemd-run",
+            "--quiet",
+            "--on-active=5s",
+            "/usr/bin/systemctl",
+            "restart",
+            "hdm-web.service",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Could not schedule the HDM Web service restart.")
+    return True
+
+
 def rollback_previous() -> int:
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     with LOCK.open("a", encoding="utf-8") as lock:
@@ -161,18 +186,28 @@ def rollback_previous() -> int:
             os.replace(temp_link, "/opt/hdm/current")
         finally:
             temp_link.unlink(missing_ok=True)
+        try:
+            restart_scheduled = schedule_web_service_restart()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            restart_scheduled = False
         state = {
-            "status": "success",
+            "status": "success" if restart_scheduled or not Path("/etc/systemd/system/hdm-web.service").is_file() else "failed",
             "started_at": int(time.time()),
             "updated_at": int(time.time()),
-            "message": f"Rolled back from v{current_version} to v{previous['version']}.",
+            "message": (
+                f"Rolled back from v{current_version} to v{previous['version']}; Web Console restart scheduled."
+                if restart_scheduled
+                else f"Rolled back from v{current_version} to v{previous['version']}; restart hdm-web.service manually."
+                if Path("/etc/systemd/system/hdm-web.service").is_file()
+                else f"Rolled back from v{current_version} to v{previous['version']}."
+            ),
             "rollback_from": current_version,
             "rollback_to": previous["version"],
         }
         STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         os.chmod(STATE, 0o600)
         print(json.dumps(state, ensure_ascii=False))
-        return 0
+        return 0 if state["status"] == "success" else 1
 
 
 def install_release() -> int:
@@ -220,12 +255,28 @@ def install_release() -> int:
                     timeout=600,
                     check=False,
                 )
+                restart_scheduled = False
+                restart_error = False
+                if result.returncode == 0:
+                    try:
+                        restart_scheduled = schedule_web_service_restart()
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                        restart_error = Path("/etc/systemd/system/hdm-web.service").is_file()
+                update_ok = result.returncode == 0 and not restart_error
                 final = {
                     **state,
-                    "status": "success" if result.returncode == 0 else "failed",
-                    "exit_code": result.returncode,
+                    "status": "success" if update_ok else "failed",
+                    "exit_code": result.returncode if result.returncode != 0 else (1 if restart_error else 0),
                     "updated_at": int(time.time()),
-                    "message": "Update completed." if result.returncode == 0 else "Update failed; the previous release remains active unless the log reports otherwise.",
+                    "message": (
+                        "Update completed; Web Console restart scheduled."
+                        if restart_scheduled
+                        else "Update completed."
+                        if update_ok
+                        else "Release files were updated, but the Web Console restart could not be scheduled; restart hdm-web.service manually."
+                        if restart_error
+                        else "Update failed; the previous release remains active unless the log reports otherwise."
+                    ),
                 }
             except subprocess.TimeoutExpired:
                 final = {

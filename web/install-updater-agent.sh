@@ -14,7 +14,20 @@ getent passwd "$account" >/dev/null || { echo "Service account does not exist: $
 [[ -f web/backend/privileged/hdm-web-updater ]] || { echo "Run this script from the HDM source root." >&2; exit 1; }
 
 install -d -o root -g root -m 0755 /usr/local/sbin
-install -o root -g root -m 0755 web/backend/privileged/hdm-web-updater /usr/local/sbin/hdm-web-updater
+if [[ -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ]]; then
+  [[ -f /usr/local/sbin/hdm-web-updater && ! -L /usr/local/sbin/hdm-web-updater ]] || {
+    echo "Refusing to replace a non-regular updater helper." >&2
+    exit 1
+  }
+  [[ $(stat -c '%u:%a' /usr/local/sbin/hdm-web-updater) == '0:755' ]] || {
+    echo "Existing updater helper ownership or mode is unsafe." >&2
+    exit 1
+  }
+  grep -Fq 'Narrow root helper for HDM Web Console release updates' /usr/local/sbin/hdm-web-updater || {
+    echo "Existing updater helper is not the HDM-managed helper." >&2
+    exit 1
+  }
+fi
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -24,7 +37,25 @@ $account ALL=(root) NOPASSWD: /usr/local/sbin/hdm-web-updater status, /usr/local
 EOF
 chmod 0440 "$tmp"
 visudo -cf "$tmp"
+if [[ -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ]]; then
+  [[ -f /etc/sudoers.d/hdm-web-updater && ! -L /etc/sudoers.d/hdm-web-updater ]] || {
+    echo "Refusing to replace a non-regular HDM sudoers file." >&2
+    exit 1
+  }
+  [[ $(stat -c '%u:%a' /etc/sudoers.d/hdm-web-updater) == '0:440' ]] || {
+    echo "Existing HDM sudoers ownership or mode is unsafe." >&2
+    exit 1
+  }
+  [[ $(cat /etc/sudoers.d/hdm-web-updater) == "$(cat "$tmp")" ]] || {
+    echo "Existing HDM sudoers entry differs from the managed fixed-operation policy." >&2
+    exit 1
+  }
+  visudo -cf /etc/sudoers.d/hdm-web-updater
+fi
+visudo -c >/dev/null
+install -o root -g root -m 0755 web/backend/privileged/hdm-web-updater /usr/local/sbin/hdm-web-updater
 install -o root -g root -m 0440 "$tmp" /etc/sudoers.d/hdm-web-updater
 visudo -cf /etc/sudoers.d/hdm-web-updater
+visudo -c >/dev/null
 printf 'Installed restricted HDM Web updater permissions for %s.\n' "$account"
 printf 'Verify as the service account: sudo -n /usr/local/sbin/hdm-web-updater status\n'

@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.6.1-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.2-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -95,13 +95,7 @@ Experimental non-systemd X11 sessions: see [container mode](docs/container-mode.
 
 The existing RustDesk Server OSS module deploys the official Docker-based OSS ID/relay server independently of the desktop and client, with optional detected IPv4, independent ID/relay ports (defaults 21116/21117), automatic Docker setup on supported systems and immediate client connection details. See [server setup](docs/rustdesk-server.md).
 
-## Web Console (in development)
+## Web Console
 
-HDM is adding a browser-based management console while retaining sudo hdm as
-its SSH recovery and advanced-maintenance interface. The current milestone
-provides authenticated system status, diagnosis, software inventory, live
-resource monitoring, and a same-origin authenticated browser desktop bridge.
-The desktop bridge reuses an existing VNC server bound to loopback only.
-System-changing operations such as installation, removal, and service control
-are not exposed yet.
+On supported Debian/Ubuntu systemd hosts, HDM installation provisions a dedicated hdm-web service. Non-systemd containers retain the CLI/manual development mode. The Web Console provides username/password login, system status, diagnosis, software inventory, live resources, desktop-environment detection and browser remote desktop. Terminal option 3 configures the console port, username and password. The service binds to 127.0.0.1; public access must use an HTTPS reverse proxy. Arbitrary shell execution and general desktop/package mutations are not exposed.
 See the [Web Console architecture](docs/web-console-architecture.md).

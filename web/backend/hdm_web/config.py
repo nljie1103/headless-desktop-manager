@@ -17,14 +17,17 @@ class Settings:
     desktop_display: str = ":1"
     desktop_display_output: str = ""
     desktop_xauthority_file: str = ""
+    auth_file: Path = Path("/etc/hdm/web-auth.json")
+    cookie_secure: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
         executable = Path(os.environ.get("HDM_WEB_HDM_EXECUTABLE", "/usr/local/bin/hdm"))
         token_file = Path(os.environ.get("HDM_WEB_TOKEN_FILE", "/etc/hdm/web-token"))
+        auth_file = Path(os.environ.get("HDM_WEB_AUTH_FILE", "/etc/hdm/web-auth.json"))
         timeout = int(os.environ.get("HDM_WEB_COMMAND_TIMEOUT", "12"))
-        if not executable.is_absolute() or not token_file.is_absolute():
-            raise ValueError("HDM executable and token file paths must be absolute")
+        if not executable.is_absolute() or not token_file.is_absolute() or not auth_file.is_absolute():
+            raise ValueError("HDM executable and authentication file paths must be absolute")
         if not 1 <= timeout <= 30:
             raise ValueError("HDM_WEB_COMMAND_TIMEOUT must be between 1 and 30 seconds")
         vnc_host = os.environ.get("HDM_WEB_VNC_HOST", "127.0.0.1")
@@ -51,4 +54,5 @@ class Settings:
         return cls(
             executable, token_file, timeout, 1_048_576, vnc_host, vnc_port,
             novnc_dir, desktop_display, desktop_display_output, xauthority_file,
+            auth_file, os.environ.get("HDM_WEB_COOKIE_SECURE", "0") in {"1", "true", "yes"},
         )

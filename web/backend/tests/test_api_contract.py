@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import tempfile
 import unittest
+from collections import defaultdict, deque
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -10,6 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from hdm_web.config import Settings
+from hdm_web.auth import SessionStore
 from hdm_web.desktop import DesktopTicketStore
 from hdm_web.main import app
 from hdm_web.traffic import DesktopTrafficController
@@ -61,11 +65,27 @@ class ApiContractTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.token_path = Path(self.tmp.name) / "web-token"
+        self.auth_path = Path(self.tmp.name) / "web-auth.json"
+        self.auth_username = "admin"
+        self.auth_password = "a-long-test-password"
+        salt = b"t" * 16
+        password_hash = hashlib.scrypt(
+            self.auth_password.encode(), salt=salt, n=1 << 14, r=8, p=1, dklen=32
+        )
+        self.auth_path.write_text(json.dumps({
+            "schema": 1, "username": self.auth_username, "kdf": "scrypt",
+            "n": 1 << 14, "r": 8, "p": 1,
+            "salt": salt.hex(), "password_hash": password_hash.hex(),
+        }))
+        self.auth_path.chmod(0o600)
         self.token = b"test-token-that-is-long-enough-for-contract-tests"
         self.token_path.write_bytes(self.token)
         self.token_path.chmod(0o600)
         app.state.adapter = FakeAdapter()
         app.state.desktop_tickets = DesktopTicketStore()
+        app.state.sessions = SessionStore()
+        app.state.login_attempts = defaultdict(deque)
+        app.state.login_lock = asyncio.Lock()
         app.state.desktop_lock = asyncio.Lock()
         app.state.desktop_display_lock = asyncio.Lock()
         app.state.desktop_display = Mock(wraps=FakeDisplayController())
@@ -78,18 +98,115 @@ class ApiContractTests(unittest.TestCase):
         app.state.settings = Settings(
             Path("/not-used-in-contract-tests"), self.token_path, 12,
             novnc_dir=novnc,
+            auth_file=self.auth_path,
         )
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1")
         self.headers = {"Authorization": f"Bearer {self.token.decode()}"}
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_release_frontend_is_served_from_same_origin_when_built(self):
+        from hdm_web import main as main_module
+        frontend = Path(main_module.__file__).resolve().parents[2] / "frontend" / "dist" / "index.html"
+        if not frontend.is_file():
+            self.skipTest("frontend build output is not present in this test job")
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("<html", response.text.lower())
+        self.assertIn("HDM", response.text)
 
     def test_health_is_minimal_and_public(self):
         response = self.client.get("/api/v1/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
         self.assertNotIn("system", response.json())
+
+    def test_login_sets_secure_cookie_when_production_transport_is_configured(self):
+        from dataclasses import replace
+        app.state.settings = replace(app.state.settings, cookie_secure=True)
+        response = self.client.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://127.0.0.1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("secure", response.headers["set-cookie"].lower())
+
+    def test_username_password_login_sets_httponly_session_cookie(self):
+        response = self.client.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://127.0.0.1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["authenticated"])
+        cookie = response.headers["set-cookie"].lower()
+        self.assertIn("httponly", cookie)
+        self.assertIn("samesite=strict", cookie)
+        self.assertNotIn(self.auth_password, response.text)
+        protected = self.client.get("/api/v1/system/overview")
+        self.assertEqual(protected.status_code, 200)
+
+    def test_login_rejects_wrong_password_and_rate_limits(self):
+        for _ in range(5):
+            response = self.client.post("/api/v1/auth/login", json={
+                "username": self.auth_username, "password": "incorrect-password",
+            }, headers={"Origin": "http://127.0.0.1"})
+            self.assertEqual(response.status_code, 401)
+        limited = self.client.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://127.0.0.1"})
+        self.assertEqual(limited.status_code, 429)
+
+    def test_cookie_authenticated_mutations_require_same_origin(self):
+        login = self.client.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://127.0.0.1"})
+        self.assertEqual(login.status_code, 200)
+        payload = {"resolution": "1920x1080"}
+        blocked = self.client.post("/api/v1/desktop/display", json=payload)
+        self.assertEqual(blocked.status_code, 403)
+        allowed = self.client.post(
+            "/api/v1/desktop/display", json=payload,
+            headers={"Origin": "http://127.0.0.1"},
+        )
+        self.assertEqual(allowed.status_code, 200)
+
+    def test_remote_http_login_is_rejected_before_password_verification(self):
+        remote = TestClient(app, base_url="http://console.example.test")
+        response = remote.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://console.example.test"})
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("HTTPS", response.json()["detail"])
+
+    def test_remote_https_login_is_allowed(self):
+        remote = TestClient(app, base_url="https://console.example.test")
+        response = remote.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "https://console.example.test"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("secure", response.headers["set-cookie"].lower())
+
+    def test_auth_session_endpoint_restores_browser_login(self):
+        login = self.client.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://127.0.0.1"})
+        self.assertEqual(login.status_code, 200)
+        response = self.client.get("/api/v1/auth/session")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["authenticated"])
+        self.assertEqual(response.json()["username"], self.auth_username)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_logout_revokes_session_and_clears_cookie(self):
+        login = self.client.post("/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://127.0.0.1"})
+        self.assertEqual(login.status_code, 200)
+        response = self.client.post(
+            "/api/v1/auth/logout", headers={"Origin": "http://127.0.0.1"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["authenticated"])
+        self.assertEqual(self.client.get("/api/v1/system/overview").status_code, 401)
 
     def test_system_data_requires_bearer(self):
         self.assertEqual(self.client.get("/api/v1/system/overview").status_code, 401)
@@ -288,6 +405,10 @@ class ApiContractTests(unittest.TestCase):
                 subprotocols=["binary", "hdm-ticket.not-issued"],
             ):
                 pass
+
+    def test_unknown_api_get_does_not_fall_through_to_frontend_spa(self):
+        response = self.client.get("/api/v1/not-a-real-route")
+        self.assertEqual(response.status_code, 404)
 
     def test_arbitrary_shell_and_write_routes_do_not_exist(self):
         self.assertEqual(self.client.post("/api/v1/execute", json={"command": "id"}).status_code, 404)

@@ -10,6 +10,17 @@ from hdm_web.config import Settings
 
 
 class DesktopConfigTests(unittest.TestCase):
+    def test_auth_file_defaults_to_private_etc_path_and_cookie_secure_is_configurable(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_AUTH_FILE": "/etc/hdm/web-auth.json",
+            "HDM_WEB_COOKIE_SECURE": "1",
+        }, clear=False):
+            settings = Settings.from_env()
+        self.assertEqual(settings.auth_file, Path("/etc/hdm/web-auth.json"))
+        self.assertTrue(settings.cookie_secure)
+
     def test_vnc_target_defaults_to_loopback(self):
         with patch.dict(os.environ, {
             "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",

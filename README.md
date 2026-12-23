@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.1-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.2-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -105,10 +105,11 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 
 [安装文档](docs/installation.md) · [七节点链路说明](docs/desktop-chain.md) · [菜单指南](docs/menu-guide.md) · [诊断与限制](docs/testing-and-limitations.md) · [Issues](https://github.com/nljie1103/headless-desktop-manager/issues) · [许可证](LICENSE)
 
-## Web Console（开发中）
+## Web Console
 
-HDM 正在增加浏览器管理控制台，保留现有 sudo hdm 作为 SSH 救援与高级维护入口。
-当前提供经过认证的系统状态、诊断、软件清单和实时资源监控，并已接入同源认证代理保护的浏览器远程桌面。
-桌面连接复用本机已运行且仅监听 loopback 的 VNC 服务；安装、卸载、服务控制等系统写操作尚未开放。
-架构和开发方式见
+在支持的 Debian/Ubuntu systemd 主机上，HDM 安装时会自动部署独立的 hdm-web 服务；非 systemd 容器继续使用 CLI/手动开发模式。
+Web 控制台提供用户名/密码登录、系统状态、诊断、软件清单、实时资源监控、桌面环境检测和浏览器远程桌面。
+终端第 3 项可配置控制台端口、用户名和密码；服务仅监听 127.0.0.1，公网访问必须经过 HTTPS 反向代理。
+一般桌面安装/切换/卸载和任意系统命令不会通过 Web 暴露。
+架构和部署方式见
 [Web Console 架构说明](docs/web-console-architecture.md)。

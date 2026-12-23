@@ -27,6 +27,6 @@
 5. 更新 `CHANGELOG.md` 与 `release/COMMIT_SUMMARY.txt`；发布时再更新 `VERSION` 和 Release 元数据，并遵守 [提交规范](COMMIT_POLICY.md)。
 6. 单元测试不代表真实 RustDesk 登录前、锁屏或重启验收。不要添加未实现的空目录、虚构的镜像备用包、复制 README 或过期开发规格书。
 
-Web API 初始阶段必须只监听 loopback、以非 root 运行并使用权限受限的 Bearer Token。禁止通过任意 Shell API 绕过现有安全边界。
+Web API 必须只监听 loopback 并以非 root 运行；生产登录使用 scrypt 密码哈希和 HttpOnly Secure 会话 Cookie，开发环境可使用权限受限的 Bearer Token。禁止通过任意 Shell API 绕过现有安全边界。
 
 Windows 发布工具保留在 `tools/`；不得为简化维护而强制覆盖其他分支或清空历史 Release。
