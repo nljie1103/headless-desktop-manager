@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.6.3-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.4-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -29,7 +29,7 @@ The installer opens a minimal management menu. After installation, run:
 sudo hdm
 ```
 
-The terminal menu contains only Install HDM, Update HDM, Console configuration and Uninstall HDM. Complex desktop and system administration is moving to the Web Console. The installer deploys **HDM itself**, not an entire desktop without asking. `main` is mutable; review the script or use a [pinned Release](https://github.com/nljie1103/headless-desktop-manager/releases). Keep SSH/provider-console access when configuring a remote host.
+The terminal menu contains only Install HDM, Update HDM, Console configuration and Uninstall HDM. Uninstall offers scope choices: remove HDM only, also delete /etc/hdm, also remove GNOME/XFCE/MATE, GDM3/LightDM, Xvfb and Xorg Dummy packages, or both. Desktop cleanup is APT-simulated and refuses unexpected removals; Xorg, RustDesk and user files are preserved. Complex desktop and system administration is moving to the Web Console. The installer deploys **HDM itself**, not an entire desktop without asking. `main` is mutable; review the script or use a [pinned Release](https://github.com/nljie1103/headless-desktop-manager/releases). Keep SSH/provider-console access when configuring a remote host.
 
 ## ✨ Features
 
@@ -97,5 +97,5 @@ The existing RustDesk Server OSS module deploys the official Docker-based OSS ID
 
 ## Web Console
 
-On supported Debian/Ubuntu systemd hosts, HDM installation provisions a dedicated hdm-web service. Non-systemd containers retain the CLI/manual development mode. The Web Console provides username/password login, system status, diagnosis, software inventory, live resources, desktop-environment detection and browser remote desktop. Terminal option 3 configures the console port, username and password. The service binds to 127.0.0.1; public access must use an HTTPS reverse proxy. Arbitrary shell execution and general desktop/package mutations are not exposed.
+On supported Debian/Ubuntu systemd hosts, HDM installation provisions a dedicated hdm-web service. Non-systemd containers retain the CLI/manual development mode. The Web Console provides username/password login, system status, diagnosis, software inventory, live resources, desktop-environment detection and browser remote desktop. After the installation progress bar, the first-run wizard configures public/LAN access, port (default 8765), advertised address, a random URL path, username and password. Terminal option 3 can change these later. Direct public HTTP and HTTPS reverse proxies are both supported; public HTTP does not provide TLS encryption. Arbitrary shell execution and general desktop/package mutations are not exposed.
 See the [Web Console architecture](docs/web-console-architecture.md).

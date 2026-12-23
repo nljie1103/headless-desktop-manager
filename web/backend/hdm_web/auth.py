@@ -176,8 +176,6 @@ def require_same_origin(request: Request) -> None:
         or parsed.scheme != request.url.scheme
     ):
         raise HTTPException(status_code=403, detail="Same-origin request required.")
-    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        raise HTTPException(status_code=403, detail="HTTPS is required for remote console access.")
 
 
 def require_bearer(

@@ -19,6 +19,8 @@ class Settings:
     desktop_xauthority_file: str = ""
     auth_file: Path = Path("/etc/hdm/web-auth.json")
     cookie_secure: bool = False
+    base_path: str = ""
+    web_host: str = "127.0.0.1"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -51,8 +53,17 @@ class Settings:
         xauthority_file = os.environ.get("HDM_WEB_XAUTHORITY_FILE", "")
         if xauthority_file and not Path(xauthority_file).is_absolute():
             raise ValueError("HDM_WEB_XAUTHORITY_FILE must be an absolute path")
+        base_path = os.environ.get("HDM_WEB_BASE_PATH", "")
+        if base_path and not re.fullmatch(r"/[A-Za-z0-9_-]{1,64}", base_path):
+            raise ValueError("HDM_WEB_BASE_PATH must be one URL-safe segment of 1–64 characters")
+        web_host = os.environ.get("HDM_WEB_HOST", "127.0.0.1")
+        try:
+            ipaddress.IPv4Address(web_host)
+        except ValueError as exc:
+            raise ValueError("HDM_WEB_HOST must be an IPv4 address, 0.0.0.0 or 127.0.0.1") from exc
         return cls(
             executable, token_file, timeout, 1_048_576, vnc_host, vnc_port,
             novnc_dir, desktop_display, desktop_display_output, xauthority_file,
             auth_file, os.environ.get("HDM_WEB_COOKIE_SECURE", "0") in {"1", "true", "yes"},
+            base_path, web_host,
         )

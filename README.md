@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.3-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.4-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -30,7 +30,7 @@ curl -fsSLo hdm-install.sh https://raw.githubusercontent.com/nljie1103/headless-
 sudo hdm
 ```
 
-终端默认只提供安装 HDM、更新 HDM、控制台配置和卸载 HDM 四项基础操作；复杂桌面及系统管理功能以 Web 控制台为主要入口。**安装命令部署的是 HDM 管理器**，不会自动替你卸载桌面或更改 RustDesk。`main` 是持续更新分支，执行前可以先检查安装脚本；需要固定版本请使用 [GitHub Releases](https://github.com/nljie1103/headless-desktop-manager/releases)。远程服务器请始终保留 SSH 或云控制台。
+终端默认只提供安装 HDM、更新 HDM、控制台配置和卸载 HDM 四项基础操作；复杂桌面及系统管理功能以 Web 控制台为主要入口。 卸载时可选择仅删除 HDM、同时删除 /etc/hdm 配置，或额外卸载 GNOME/XFCE/MATE、GDM3/LightDM、Xvfb 与 Xorg Dummy；桌面清理经过 APT 安全预检查，不会自动删除 Xorg、RustDesk 或用户文件。**安装命令部署的是 HDM 管理器**，不会自动替你卸载桌面或更改 RustDesk。`main` 是持续更新分支，执行前可以先检查安装脚本；需要固定版本请使用 [GitHub Releases](https://github.com/nljie1103/headless-desktop-manager/releases)。远程服务器请始终保留 SSH 或云控制台。
 
 ## ✨ 核心功能
 
@@ -109,7 +109,7 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 
 在支持的 Debian/Ubuntu systemd 主机上，HDM 安装时会自动部署独立的 hdm-web 服务；非 systemd 容器继续使用 CLI/手动开发模式。
 Web 控制台提供用户名/密码登录、系统状态、诊断、软件清单、实时资源监控、桌面环境检测和浏览器远程桌面。
-终端第 3 项可配置控制台端口、用户名和密码；服务仅监听 127.0.0.1，公网访问必须经过 HTTPS 反向代理。
+首次安装在进度条结束后配置公网/内网访问、端口（默认 8765）、访问地址、随机访问路径、用户名和密码；也可在终端第 3 项修改。支持直接公网 HTTP 和 HTTPS 反向代理，公网 HTTP 不提供 TLS 加密。
 一般桌面安装/切换/卸载和任意系统命令不会通过 Web 暴露。
 架构和部署方式见
 [Web Console 架构说明](docs/web-console-architecture.md)。

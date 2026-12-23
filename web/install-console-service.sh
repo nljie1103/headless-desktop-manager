@@ -118,6 +118,7 @@ if [[ ! -x $VENV/bin/python ]]; then
 fi
 "$VENV/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check --no-warn-script-location -r "$ROOT/web/backend/requirements.txt"
 
+env_created=0
 if [[ -e /etc/hdm/web-console.env || -L /etc/hdm/web-console.env ]]; then
   [[ -f /etc/hdm/web-console.env && ! -L /etc/hdm/web-console.env ]] || {
     echo "Web 控制台环境配置不是安全的普通文件。" >&2
@@ -133,27 +134,30 @@ if [[ -e /etc/hdm/web-console.env || -L /etc/hdm/web-console.env ]]; then
     exit 1
   }
 else
+  env_created=1
   cat >/etc/hdm/web-console.env <<'ENV'
 HDM_WEB_HOST=127.0.0.1
 HDM_WEB_PORT=8765
 HDM_WEB_HDM_EXECUTABLE=/usr/local/bin/hdm
 HDM_WEB_AUTH_FILE=/etc/hdm/web-auth.json
-HDM_WEB_COOKIE_SECURE=1
+HDM_WEB_COOKIE_SECURE=0
 HDM_WEB_VNC_HOST=127.0.0.1
 HDM_WEB_VNC_PORT=5901
 HDM_WEB_NOVNC_DIR=/usr/share/novnc
 HDM_WEB_DISPLAY=:1
 ENV
 fi
-HDM_INSTALL_ROOT="$ROOT" python3 - <<'PYENV'
+HDM_INSTALL_ROOT="$ROOT" HDM_WEB_ENV_CREATED="$env_created" python3 - <<'PYENV'
 from pathlib import Path
+import ipaddress, os, re, secrets
 path = Path("/etc/hdm/web-console.env")
 defaults = {
     "HDM_WEB_HOST": "127.0.0.1",
     "HDM_WEB_PORT": "8765",
     "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
     "HDM_WEB_AUTH_FILE": "/etc/hdm/web-auth.json",
-    "HDM_WEB_COOKIE_SECURE": "1",
+    "HDM_WEB_ADVERTISE_HOST": "",
+    "HDM_WEB_COOKIE_SECURE": "0",
     "HDM_WEB_VNC_HOST": "127.0.0.1",
     "HDM_WEB_VNC_PORT": "5901",
     "HDM_WEB_NOVNC_DIR": "/usr/share/novnc",
@@ -169,8 +173,32 @@ for line in path.read_text(encoding="utf-8").splitlines():
     values[key] = value
 for key, value in defaults.items():
     values.setdefault(key, value)
-if values["HDM_WEB_HOST"] != "127.0.0.1":
-    raise SystemExit("HDM Web must bind to 127.0.0.1 only.")
+if "HDM_WEB_BASE_PATH" not in values:
+    values["HDM_WEB_BASE_PATH"] = "/" + secrets.token_urlsafe(18)
+    if values.get("HDM_WEB_SETUP_COMPLETE") == "1":
+        values["HDM_WEB_SETUP_COMPLETE"] = "0"
+        values["HDM_WEB_SETUP_FRESH"] = "0"
+if "HDM_WEB_SETUP_COMPLETE" not in values:
+    values["HDM_WEB_SETUP_COMPLETE"] = "0"
+    values["HDM_WEB_SETUP_FRESH"] = "1" if os.environ.get("HDM_WEB_ENV_CREATED") == "1" else "0"
+values.setdefault("HDM_WEB_SETUP_FRESH", "0")
+try:
+    ipaddress.IPv4Address(values["HDM_WEB_HOST"])
+except ValueError as exc:
+    raise SystemExit("HDM_WEB_HOST must be a valid IPv4 address.") from exc
+if not re.fullmatch(r"/[A-Za-z0-9_-]{1,64}", values["HDM_WEB_BASE_PATH"]):
+    raise SystemExit("HDM_WEB_BASE_PATH must be one URL-safe path segment of 1–64 characters.")
+advertised = values["HDM_WEB_ADVERTISE_HOST"]
+if advertised:
+    try:
+        ipaddress.IPv4Address(advertised)
+    except ValueError:
+        label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        if not re.fullmatch(rf"{label}(?:\.{label})*", advertised):
+            raise SystemExit("HDM_WEB_ADVERTISE_HOST must be an IPv4 address or DNS name.")
+if values["HDM_WEB_SETUP_COMPLETE"] not in {"0", "1"} or values["HDM_WEB_SETUP_FRESH"] not in {"0", "1"}:
+    raise SystemExit("Invalid HDM Web first-run setup state.")
+values["HDM_WEB_COOKIE_SECURE"] = "0"
 if values["HDM_WEB_AUTH_FILE"] != "/etc/hdm/web-auth.json":
     raise SystemExit("HDM_WEB_AUTH_FILE must use the managed /etc/hdm/web-auth.json path.")
 try:
@@ -231,9 +259,15 @@ fi
 cat >/usr/local/lib/hdm-web/start.sh <<'START'
 #!/usr/bin/env bash
 set -euo pipefail
-host=${HDM_WEB_HOST:-127.0.0.1}
-port=${HDM_WEB_PORT:-8765}
-[[ $host == 127.0.0.1 ]] || { echo "HDM Web must bind to loopback only." >&2; exit 1; }
+host="$HDM_WEB_HOST"
+port="$HDM_WEB_PORT"
+python3 - "$host" <<'PYHOST'
+import ipaddress, sys
+try:
+    ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    raise SystemExit("Invalid HDM_WEB_HOST.")
+PYHOST
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((port >= 1024 && port <= 65535)) || {
   echo "Invalid HDM_WEB_PORT." >&2
   exit 1
@@ -294,36 +328,50 @@ fi
 
 systemctl daemon-reload
 systemctl enable hdm-web.service
-systemctl restart hdm-web.service
 
-port=$(sed -n 's/^HDM_WEB_PORT=//p' /etc/hdm/web-console.env | tail -n1)
-[[ $port =~ ^[0-9]{1,5}$ ]] || port=8765
-healthy=0
-for _ in {1..40}; do
-  if /usr/bin/python3 - "$port" <<'PY'
+setup_complete=$(sed -n 's/^HDM_WEB_SETUP_COMPLETE=//p' /etc/hdm/web-console.env | tail -n1)
+if [[ $setup_complete == 1 ]]; then
+  systemctl restart hdm-web.service
+
+  port=$(sed -n 's/^HDM_WEB_PORT=//p' /etc/hdm/web-console.env | tail -n1)
+  host=$(sed -n 's/^HDM_WEB_HOST=//p' /etc/hdm/web-console.env | tail -n1)
+  base_path=$(sed -n 's/^HDM_WEB_BASE_PATH=//p' /etc/hdm/web-console.env | tail -n1)
+  [[ $port =~ ^[0-9]{1,5}$ ]] || port=8765
+  [[ -n $host ]] || host=127.0.0.1
+  [[ $host == 0.0.0.0 ]] && host=127.0.0.1
+  healthy=0
+  for _ in {1..40}; do
+    if /usr/bin/python3 - "$host" "$port" "$base_path" <<'PY'
 import json, sys, urllib.request
 try:
-    with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/v1/health", timeout=2) as r:
+    url=f"http://{sys.argv[1]}:{sys.argv[2]}{sys.argv[3]}/api/v1/health"
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=2) as r:
         data=json.loads(r.read(4096))
         raise SystemExit(0 if r.status == 200 and data.get("service") == "hdm-web-api" else 1)
 except Exception:
     raise SystemExit(1)
 PY
-  then
-    healthy=1
-    break
+    then
+      healthy=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ $healthy != 1 ]]; then
+    systemctl --no-pager --full status hdm-web.service || true
+    journalctl -u hdm-web.service -n 60 --no-pager || true
+    echo "HDM Web 服务未通过健康检查。" >&2
+    exit 1
   fi
-  sleep 0.5
-done
-if [[ $healthy != 1 ]]; then
-  systemctl --no-pager --full status hdm-web.service || true
-  journalctl -u hdm-web.service -n 60 --no-pager || true
-  echo "HDM Web 服务未通过健康检查。" >&2
-  exit 1
-fi
 
-printf '\nHDM Web 控制台已安装并启动。\n'
-printf '本机监听：http://127.0.0.1:%s\n' "$port"
+  printf '\nHDM Web 控制台服务已更新并启动。\n'
+  printf '监听地址：%s:%s\n' "$host" "$port"
+  printf '访问路径：%s/\n' "$base_path"
+else
+  printf '\nHDM Web 服务组件已准备，等待首次配置向导选择监听模式和端口后启动。\n'
+fi
 printf '服务状态：systemctl status hdm-web.service\n'
 printf '配置入口：sudo hdm -> 3. 控制台配置\n'
-printf '远程访问：通过 FRP/HTTPS 反向代理转发到本机回环端口；不要将服务直接绑定到公网网卡。\n'
+
+printf 'HTTP / HTTPS 均可使用；公网 HTTP 不提供 TLS 传输加密。\n'

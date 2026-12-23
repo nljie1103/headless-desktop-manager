@@ -69,9 +69,6 @@ hdm_simple_menu() {
         if [[ $EUID -ne 0 && ${HDM_MENU_TEST_MODE:-0} != 1 ]]; then
           hdm_warn '卸载需要 root 权限，请使用 sudo hdm。'
           rc=1
-        elif ! hdm_simple_menu_confirm; then
-          printf '已取消。\n'
-          continue
         else
           HDM_QUICK_APPROVED=1 hdm_v2_uninstall || rc=$?
           [[ ${HDM_UNINSTALLED:-0} == 1 ]] && return 0

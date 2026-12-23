@@ -16,6 +16,18 @@ case "${1:-}" in
     hdm_init readonly ;;
   *) hdm_init ;;
 esac
+# Resume the first-run Web Console wizard from the already installed local release.
+# This path deliberately does not fetch or download HDM again.
+if [[ $# -eq 0 && -t 0 && -t 1 && $EUID -eq 0 && -d /run/systemd/system ]] \
+  && [[ -x /usr/local/bin/hdm && $(readlink -f /usr/local/bin/hdm 2>/dev/null) == "$HDM_ENTRY_ROOT/hdm.sh" ]]; then
+  if [[ ! -f /etc/hdm/web-console.env && -x "$HDM_ENTRY_ROOT/web/install-console-service.sh" ]]; then
+    bash "$HDM_ENTRY_ROOT/web/install-console-service.sh" || exit $?
+  fi
+  if [[ -f /etc/hdm/web-console.env ]] && ! grep -qx 'HDM_WEB_SETUP_COMPLETE=1' /etc/hdm/web-console.env; then
+    python3 "$HDM_ENTRY_ROOT/web/console-admin.py" --first-run || exit $?
+  fi
+fi
+
 case "${1:-}" in
   --help|-h) cat <<'HELP'
 Headless Desktop Manager (HDM)

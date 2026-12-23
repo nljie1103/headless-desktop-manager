@@ -34,11 +34,11 @@ out=$(printf '2\nn\n0\n' | hdm_simple_menu)
 ! grep -q 'ACTION:update' <<<"$out"
 grep -q '已取消' <<<"$out"
 
-out=$(printf '4\ny\n' | hdm_simple_menu)
-[[ $(grep -c '确认执行？\[y/N\]' <<<"$out") -eq 1 ]]
+out=$(printf '4\n' | hdm_simple_menu)
+[[ $(grep -c '确认执行？\\[y/N\\]' <<<"$out") -eq 0 ]]
 grep -q 'ACTION:uninstall' <<<"$out"
 
 out=$(printf '3\n0\n' | hdm_simple_menu)
 grep -q 'ACTION:console-config' <<<"$out"
 
-printf 'PASS: simple menu actions require exactly one y/N confirmation; cancel performs no action.\n'
+printf 'PASS: install/update use one y/N confirmation; uninstall selects scope then confirms once.\n'

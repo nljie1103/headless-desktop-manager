@@ -8,7 +8,14 @@ type Page = 'overview' | 'desktop-env' | 'desktop' | 'software' | 'rustdesk' | '
 const page = ref<Page>('overview')
 const loginUsername = ref('admin')
 const loginPassword = ref('')
-const insecureRemoteAccess = ref(false)
+
+const APP_BASE_PATH = (() => {
+  const match = location.pathname.match(/^\/([A-Za-z0-9_-]{1,64})(?:\/|$)/)
+  return match ? '/' + match[1] : ''
+})()
+function appPath(path: string) {
+  return APP_BASE_PATH + path
+}
 const connected = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -157,7 +164,7 @@ function statusClass(value: unknown) {
 async function api(path: string, options: RequestInit = {}): Promise<Json | Json[]> {
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' })
+  const response = await fetch(appPath(path), { ...options, headers, credentials: 'same-origin' })
   if (response.status === 401) throw new Error('登录已过期，请重新登录。')
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'API 请求失败：' + response.status)
   return response.json()
@@ -218,7 +225,7 @@ function handleDesktopPageHide() {
   const current = String(desktopDisplayInfo.value?.current ?? '')
   if (!connected.value || !shouldRestoreDesktopResolution(original, managed, current)) return
   try {
-    void fetch('/api/v1/desktop/display', {
+    void fetch(appPath('/api/v1/desktop/display'), {
       method: 'POST',
       keepalive: true,
       credentials: 'same-origin',
@@ -244,8 +251,6 @@ watch(desktopViewport, (element, previous) => {
 }, { flush: 'post' })
 onMounted(() => {
   updateDesktopPixelRatio()
-  insecureRemoteAccess.value = location.protocol !== 'https:'
-    && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
   document.addEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.addEventListener('resize', handleDesktopWindowResize, { passive: true })
   window.addEventListener('pagehide', handleDesktopPageHide)
@@ -273,7 +278,7 @@ onBeforeUnmount(() => {
 
 async function restoreSession() {
   try {
-    const response = await fetch('/api/v1/auth/session', { credentials: 'same-origin' })
+    const response = await fetch(appPath('/api/v1/auth/session'), { credentials: 'same-origin' })
     if (!response.ok) return
     const session = await response.json()
     if (typeof session.username === 'string') loginUsername.value = session.username
@@ -285,10 +290,6 @@ async function restoreSession() {
 }
 
 async function loadData() {
-  if (!connected.value && insecureRemoteAccess.value) {
-    error.value = '请先通过 HTTPS 反向代理访问控制台，再进行登录。'
-    return
-  }
   if (!connected.value && (!loginUsername.value.trim() || !loginPassword.value)) {
     error.value = '请输入登录用户名和密码。'
     return
@@ -297,7 +298,7 @@ async function loadData() {
   error.value = ''
   try {
     if (!connected.value) {
-      const loginResponse = await fetch('/api/v1/auth/login', {
+      const loginResponse = await fetch(appPath('/api/v1/auth/login'), {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -537,17 +538,17 @@ async function connectDesktop() {
     const status = await api('/api/v1/desktop/status') as Json
     desktopStatus.value = status
     if (!status.available) throw new Error(status.reason || '浏览器桌面当前不可用')
-    const response = await fetch('/api/v1/desktop/session', {
+    const response = await fetch(appPath('/api/v1/desktop/session'), {
       method: 'POST',
       credentials: 'same-origin',
     })
     if (response.status === 401) throw new Error('登录已过期，请重新登录。')
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? '创建桌面会话失败：' + response.status)
     const session = await response.json()
-    const novncModuleUrl: string = '/novnc/core/rfb.js'
+    const novncModuleUrl: string = appPath('/novnc/core/rfb.js')
     const { default: RFB } = await import(/* @vite-ignore */ novncModuleUrl)
     if (!desktopScreen.value) throw new Error('桌面显示区域尚未准备好')
-    const websocketUrl = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/api/v1/desktop/ws'
+    const websocketUrl = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + appPath('/api/v1/desktop/ws')
     const client = new RFB(desktopScreen.value, websocketUrl, {
       wsProtocols: ['binary', 'hdm-ticket.' + session.ticket],
     })
@@ -946,7 +947,7 @@ function selectPage(id: Page) {
       <section class="content">
         <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
-        <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>登录 HDM 控制台</h2><p>使用服务器上配置的控制台用户名和密码。登录会话采用 HttpOnly Cookie，不会将密码或会话令牌保存在浏览器本地存储。</p></div><div class="connect-form auth-connect-form"><el-input v-model="loginUsername" autocomplete="username" placeholder="登录用户名" @keyup.enter="loadData" /><el-input v-model="loginPassword" type="password" show-password autocomplete="current-password" placeholder="登录密码" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">登录控制台</el-button></div><div v-if="insecureRemoteAccess" class="error-banner auth-transport-warning">当前使用 HTTP 访问。生产环境请配置 HTTPS 反向代理；安全登录 Cookie 不会在公网 HTTP 页面中使用。</div><div v-if="error" class="error-line">{{ error }}</div></div>
+        <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>登录 HDM 控制台</h2><p>使用服务器上配置的控制台用户名和密码。登录会话采用 HttpOnly Cookie，不会将密码或会话令牌保存在浏览器本地存储。</p></div><div class="connect-form auth-connect-form"><el-input v-model="loginUsername" autocomplete="username" placeholder="登录用户名" @keyup.enter="loadData" /><el-input v-model="loginPassword" type="password" show-password autocomplete="current-password" placeholder="登录密码" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">登录控制台</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
 
         <template v-else>
           <div v-if="error" class="error-banner">{{ error }}</div>

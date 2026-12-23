@@ -135,7 +135,7 @@ MAIN = [
           custom("查看推荐安装计划", "new:quick-plan"),
           custom("查看组件就绪情况", "new:readiness"),
           custom("更新 HDM（最新正式版）", "new:script-update"),
-          custom("卸载 HDM（保留数据）", "new:script-uninstall"),
+          custom("卸载 HDM（选择卸载范围）", "new:script-uninstall"),
           custom("诊断桌面和连接问题", "new:doctor"),
           item("10.8.7", "导出诊断日志"),
           item("10.8.1", "查看安装日志"),

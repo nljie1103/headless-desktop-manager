@@ -21,6 +21,35 @@ class DesktopConfigTests(unittest.TestCase):
         self.assertEqual(settings.auth_file, Path("/etc/hdm/web-auth.json"))
         self.assertTrue(settings.cookie_secure)
 
+    def test_access_path_and_public_bind_host_are_validated(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_HOST": "0.0.0.0",
+            "HDM_WEB_BASE_PATH": "/Abc_def-12345678",
+        }, clear=False):
+            settings = Settings.from_env()
+        self.assertEqual(settings.web_host, "0.0.0.0")
+        self.assertEqual(settings.base_path, "/Abc_def-12345678")
+
+    def test_access_path_rejects_nested_or_unsafe_paths(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_BASE_PATH": "/one/two",
+        }, clear=False):
+            with self.assertRaisesRegex(ValueError, "BASE_PATH"):
+                Settings.from_env()
+
+    def test_web_host_must_be_an_ipv4_literal(self):
+        with patch.dict(os.environ, {
+            "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",
+            "HDM_WEB_TOKEN_FILE": "/tmp/hdm-token",
+            "HDM_WEB_HOST": "example.com",
+        }, clear=False):
+            with self.assertRaisesRegex(ValueError, "IPv4"):
+                Settings.from_env()
+
     def test_vnc_target_defaults_to_loopback(self):
         with patch.dict(os.environ, {
             "HDM_WEB_HDM_EXECUTABLE": "/usr/local/bin/hdm",

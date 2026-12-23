@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-import getpass
+import ipaddress
 import grp
 import hashlib
 import json
@@ -141,12 +141,15 @@ def write_env(values: dict[str, str], path: Path = ENV_FILE) -> None:
     atomic_write(path, content, 0o600, 0, 0)
 
 
-def service_healthy(port: int, timeout: float = 25) -> bool:
+def service_healthy(host: str, port: int, base_path: str, timeout: float = 25) -> bool:
     deadline = time.monotonic() + timeout
+    health_host = "127.0.0.1" if host == "0.0.0.0" else host
+    health_path = f"{base_path.rstrip('/')}/api/v1/health"
     while time.monotonic() < deadline:
         try:
-            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/health")
-            with urllib.request.urlopen(request, timeout=2) as response:
+            request = urllib.request.Request(f"http://{health_host}:{port}{health_path}")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=2) as response:
                 if response.status == 200:
                     payload = json.loads(response.read(4096))
                     if payload.get("service") == "hdm-web-api":
@@ -155,6 +158,15 @@ def service_healthy(port: int, timeout: float = 25) -> bool:
             pass
         time.sleep(0.5)
     return False
+
+
+def service_is_active() -> bool:
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "is-active", "--quiet", SERVICE],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=10, check=False,
+    )
+    return result.returncode == 0
 
 
 def restart_service() -> None:
@@ -171,6 +183,16 @@ def restart_service() -> None:
         raise RuntimeError("无法重启 Web 控制台服务，请检查 systemctl 状态。")
 
 
+def stop_service() -> None:
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "stop", SERVICE],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, timeout=30, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("无法停止未通过健康检查的 Web 控制台服务。")
+
+
 def backup_bytes(path: Path) -> bytes:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
@@ -182,7 +204,118 @@ def restore_file(path: Path, data: bytes, mode: int, uid: int, gid: int) -> None
     atomic_write(path, data, mode, uid, gid)
 
 
-def configure() -> int:
+def random_username() -> str:
+    return f"hdm{secrets.randbelow(900000) + 100000}"
+
+
+def random_access_path() -> str:
+    return "/" + secrets.token_urlsafe(18)
+
+
+def normalize_access_path(value: str) -> str:
+    segment = value.strip().strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", segment):
+        raise ValueError("访问目录必须为 1–64 位字母、数字、下划线或连字符，且只能包含一个目录段。")
+    return "/" + segment
+
+
+def normalize_advertise_host(value: str) -> str:
+    host = value.strip()
+    if not host or host.lower() in {"auto", "自动检测"}:
+        return ""
+    if "://" in host or "/" in host or ":" in host or len(host) > 253:
+        raise ValueError("访问地址只能填写 IPv4 地址或域名，不要包含协议、端口或路径。")
+    try:
+        return str(ipaddress.IPv4Address(host))
+    except ValueError:
+        label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        if not re.fullmatch(rf"{label}(?:\.{label})*", host):
+            raise ValueError("访问地址必须是有效 IPv4 地址或域名。")
+        return host.lower()
+
+
+def detect_public_ipv4() -> str | None:
+    for url in (
+        "https://api.ipify.org",
+        "https://ipv4.icanhazip.com",
+        "https://checkip.amazonaws.com",
+    ):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "HDM-Console-Setup/1"})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                candidate = response.read(128).decode("ascii", "ignore").strip()
+            address = ipaddress.ip_address(candidate)
+            if isinstance(address, ipaddress.IPv4Address) and address.is_global:
+                return str(address)
+        except (OSError, ValueError, urllib.error.URLError):
+            continue
+    try:
+        result = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=3, check=False,
+        )
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if "inet" not in fields:
+                continue
+            address = ipaddress.IPv4Address(fields[fields.index("inet") + 1].split("/", 1)[0])
+            if address.is_global:
+                return str(address)
+    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+        pass
+    return None
+
+
+def detect_private_ipv4() -> str:
+    try:
+        route = subprocess.run(
+            ["ip", "-4", "route", "get", "1.1.1.1"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=3, check=False,
+        )
+        fields = route.stdout.split()
+        if "src" in fields:
+            source = ipaddress.IPv4Address(fields[fields.index("src") + 1])
+            if source.is_private and not source.is_loopback and not source.is_link_local:
+                return str(source)
+    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+        pass
+    try:
+        result = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=3, check=False,
+        )
+        private = []
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if "inet" not in fields:
+                continue
+            address = ipaddress.IPv4Address(fields[fields.index("inet") + 1].split("/", 1)[0])
+            if address.is_private and not address.is_loopback and not address.is_link_local:
+                private.append(str(address))
+        if private:
+            return private[0]
+    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+        pass
+    return "127.0.0.1"
+
+
+def display_address(values: dict[str, str]) -> tuple[str, bool]:
+    advertised = values.get("HDM_WEB_ADVERTISE_HOST", "").strip()
+    if advertised:
+        return advertised, True
+    host = values.get("HDM_WEB_HOST", "127.0.0.1")
+    if host == "0.0.0.0":
+        public_ip = detect_public_ipv4()
+        if public_ip:
+            return public_ip, True
+        return detect_private_ipv4(), False
+    return host, False
+
+
+def configure(first_run: bool = False) -> int:
     ensure_root()
     try:
         unit_info = SERVICE_UNIT.lstat()
@@ -192,44 +325,92 @@ def configure() -> int:
         raise ValueError("Web 控制台 systemd 单元类型或所有者不安全。")
     if unit_info.st_mode & 0o022:
         raise ValueError("Web 控制台 systemd 单元不能允许组或其他用户写入。")
+
     values = read_env()
     current_port = int(values.get("HDM_WEB_PORT", "8765"))
+    current_host = values.get("HDM_WEB_HOST", "127.0.0.1")
+    current_path = values.get("HDM_WEB_BASE_PATH") or random_access_path()
     current_auth = auth_data()
     current_username = current_auth["username"]
+    fresh_setup = values.get("HDM_WEB_SETUP_FRESH") == "1"
+    setup_complete = values.get("HDM_WEB_SETUP_COMPLETE") == "1"
 
-    print("\nHDM Web 控制台配置")
-    print("监听地址固定为 127.0.0.1；远程访问必须使用 HTTPS 反向代理，可通过 FRP 转发。")
-    raw_port = input(f"控制台端口 [{current_port}]: ").strip()
-    try:
-        port = current_port if not raw_port else int(raw_port)
-    except ValueError as exc:
-        raise ValueError("端口必须为数字。") from exc
-    if not PORT_MIN <= port <= PORT_MAX:
-        raise ValueError(f"端口必须在 {PORT_MIN}–{PORT_MAX} 之间。")
-    raw_username = input(f"登录用户名 [{current_username}]: ").strip()
-    username = raw_username or current_username
+    if first_run and setup_complete:
+        print("HDM Web 控制台首次配置已经完成。")
+        return 0
+
+    print("\nHDM Web 控制台首次设置" if first_run else "\nHDM Web 控制台配置")
+    print("1. 映射到公网（监听所有 IPv4 网卡）")
+    print("2. 只在内网访问（绑定内网 IPv4；没有内网地址时仅本机访问）")
+    current_mode = "1" if current_host == "0.0.0.0" else "2"
+    mode_default = "2" if first_run and fresh_setup else current_mode
+    raw_mode = input(f"请选择访问模式 [{mode_default}]: ").strip() or mode_default
+    if raw_mode not in {"1", "2"}:
+        raise ValueError("访问模式只能选择 1 或 2。")
+    host = "0.0.0.0" if raw_mode == "1" else detect_private_ipv4()
+
+    service_active = service_is_active()
+    while True:
+        raw_port = input(f"控制台端口 [{8765 if first_run else current_port}]: ").strip()
+        try:
+            port = (8765 if first_run else current_port) if not raw_port else int(raw_port)
+        except ValueError:
+            print("端口必须为数字，请重新输入。")
+            continue
+        if not PORT_MIN <= port <= PORT_MAX:
+            print(f"端口必须在 {PORT_MIN}–{PORT_MAX} 之间，请重新输入。")
+            continue
+        if port != current_port or not service_active:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.bind(("0.0.0.0", port))
+            except OSError:
+                print(f"端口 {port} 已被占用或无法绑定，请选择其他端口。")
+                continue
+        break
+
+    current_advertise_host = values.get("HDM_WEB_ADVERTISE_HOST", "")
+    address_default = current_advertise_host or "自动检测"
+    raw_advertise_host = input(f"访问地址（IPv4 或域名，输入 auto 自动检测） [{address_default}]: ").strip()
+    advertise_host = normalize_advertise_host(raw_advertise_host) if raw_advertise_host else current_advertise_host
+
+    path_default = current_path
+    raw_path = input(f"访问目录（URL 路径，不含前后斜杠） [{path_default.lstrip('/')}]: ").strip()
+    access_path = normalize_access_path(raw_path or path_default)
+
+    if first_run and fresh_setup:
+        username_default = random_username()
+        password_default = secrets.token_urlsafe(18)
+    else:
+        username_default = current_username
+        password_default = ""
+
+    raw_username = input(f"登录用户名 [{username_default}]: ").strip()
+    username = raw_username or username_default
     if not USERNAME_RE.fullmatch(username):
         raise ValueError("用户名必须为 3–32 位字母、数字、点、下划线或连字符。")
 
-    password = getpass.getpass("新密码（留空表示保持不变）: ")
+    if first_run and fresh_setup:
+        raw_password = input(f"登录密码 [{password_default}]: ")
+        password = raw_password or password_default
+    else:
+        password = input("新登录密码（留空表示保持现有密码）: ")
+
     if password:
-        confirmation = getpass.getpass("再次输入新密码: ")
-        if password != confirmation:
-            raise ValueError("两次输入的密码不一致。")
         new_auth = make_auth(username, password)
     else:
         new_auth = dict(current_auth)
         new_auth["username"] = username
 
-    if port != current_port:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError as exc:
-                raise ValueError(f"端口 {port} 已被占用或无法绑定。") from exc
-
-    changed = port != current_port or username != current_username or bool(password)
+    changed = (
+        port != current_port
+        or host != current_host
+        or access_path != values.get("HDM_WEB_BASE_PATH", "")
+        or advertise_host != values.get("HDM_WEB_ADVERTISE_HOST", "")
+        or username != current_username
+        or bool(password)
+        or not setup_complete
+    )
     if not changed:
         print("配置没有变化。")
         return 0
@@ -238,31 +419,64 @@ def configure() -> int:
     old_auth = backup_bytes(AUTH_FILE)
     auth_info = AUTH_FILE.stat()
     env_info = ENV_FILE.stat()
+    old_host = current_host
+    old_path = values.get("HDM_WEB_BASE_PATH", "")
+    values["HDM_WEB_HOST"] = host
     values["HDM_WEB_PORT"] = str(port)
+    values["HDM_WEB_BASE_PATH"] = access_path
+    values["HDM_WEB_ADVERTISE_HOST"] = advertise_host
+    values["HDM_WEB_COOKIE_SECURE"] = "0"
+    # Keep first-run state pending until the final URL and credentials have
+    # actually been printed. If the terminal is interrupted, hdm can resume.
+    values["HDM_WEB_SETUP_COMPLETE"] = "0" if first_run else "1"
+    values["HDM_WEB_SETUP_FRESH"] = "1" if first_run and fresh_setup else "0"
+
     try:
         write_auth(new_auth)
         write_env(values)
         restart_service()
-        if not service_healthy(port):
+        if not service_healthy(host, port, access_path):
             raise RuntimeError("Web 控制台重启后健康检查未通过。")
     except BaseException as original_error:
         restore_file(AUTH_FILE, old_auth, stat.S_IMODE(auth_info.st_mode), auth_info.st_uid, auth_info.st_gid)
         restore_file(ENV_FILE, old_env, stat.S_IMODE(env_info.st_mode), env_info.st_uid, env_info.st_gid)
         try:
-            restart_service()
-            if not service_healthy(current_port):
-                raise RuntimeError("旧配置已恢复，但 Web 控制台健康检查仍未通过。")
+            if service_active:
+                restart_service()
+                if not service_healthy(old_host, current_port, old_path):
+                    raise RuntimeError("旧配置已恢复，但 Web 控制台健康检查仍未通过。")
+            else:
+                stop_service()
         except Exception as rollback_error:
             raise RuntimeError(
                 "新配置未生效，旧配置文件已恢复；但服务恢复检查失败，请检查 systemctl status hdm-web.service。"
             ) from rollback_error
         raise original_error
 
-    print("\n控制台配置已更新并通过健康检查。")
-    print(f"监听地址：http://127.0.0.1:{port}")
-    print(f"登录用户名：{username}")
-    print("密码：已安全更新" if password else "密码：保持不变")
-    print("远程访问请将 FRP/反向代理目标指向 127.0.0.1 对应端口；公网访问必须使用 HTTPS。")
+    address, public_ip_detected = display_address(values)
+    print("\nHDM Web 控制台安装成功。" if first_run else "\nHDM Web 控制台配置已更新并通过健康检查。")
+    print(f"HDM控制台地址：http://{address}:{port}{access_path}/")
+    print(f"用户名：{username}")
+    if password:
+        print(f"密码：{password}")
+    else:
+        print("密码：保持现有密码（未修改）")
+    if host == "0.0.0.0":
+        print(f"监听地址：0.0.0.0:{port}（公网 IPv4）")
+        if not public_ip_detected:
+            print("未检测到公网 IPv4，当前显示内网地址；服务仍已监听所有 IPv4 网卡。")
+        elif advertise_host:
+            print("访问地址使用了手动填写的 IPv4 或域名。")
+        print(f"请确认云服务器安全组和系统防火墙已放行 TCP {port}。")
+    elif address == "127.0.0.1":
+        print("未检测到内网 IPv4，当前仅允许本机访问。")
+    else:
+        print(f"监听地址：{host}:{port}（内网 IPv4）")
+    print("HTTP 和 HTTPS 均可使用；若使用公网 HTTP，登录凭据和会话不会受到 TLS 加密保护。")
+    if first_run:
+        values["HDM_WEB_SETUP_COMPLETE"] = "1"
+        values["HDM_WEB_SETUP_FRESH"] = "0"
+        write_env(values)
     return 0
 
 
@@ -287,25 +501,38 @@ def initialize() -> int:
         auth_data()
         print("HDM Web 登录认证已存在，未重置现有密码。")
         return 0
-    username = "admin"
+    setup_pending = False
+    if ENV_FILE.exists():
+        setup_pending = read_env().get("HDM_WEB_SETUP_COMPLETE") != "1"
+    username = random_username() if setup_pending else "admin"
     password = secrets.token_urlsafe(20)
     write_auth(make_auth(username, password))
-    print("HDM Web 控制台初始登录凭据（请立即保存）：")
-    print(f"用户名：{username}")
-    print(f"密码：{password}")
+    if setup_pending:
+        print("HDM Web 临时认证记录已创建；首次设置完成后将替换随机账号和密码。")
+    else:
+        print("HDM Web 控制台初始登录凭据（请立即保存）：")
+        print(f"用户名：{username}")
+        print(f"密码：{password}")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--initialize", action="store_true")
+    parser.add_argument("--first-run", action="store_true")
     parser.add_argument("--initialize-dev", action="store_true")
     parser.add_argument("--auth-file", type=Path, default=AUTH_FILE)
     args = parser.parse_args()
     try:
         if args.initialize_dev:
             return initialize_dev(args.auth_file)
-        return initialize() if args.initialize else configure()
+        if args.initialize:
+            return initialize()
+        if args.first_run:
+            return configure(first_run=True)
+        if ENV_FILE.exists() and read_env().get("HDM_WEB_SETUP_COMPLETE") != "1":
+            return configure(first_run=True)
+        return configure()
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return fail(str(exc))
     except (EOFError, KeyboardInterrupt):

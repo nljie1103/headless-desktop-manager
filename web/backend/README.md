@@ -6,16 +6,16 @@ FastAPI backend for the HDM browser console. The production process runs as the 
 
 - Production login uses a private JSON authentication file (HDM_WEB_AUTH_FILE, default /etc/hdm/web-auth.json) containing a salted scrypt password hash.
 - The file must be a regular non-symlink file owned by root, group-readable by hdm-web, and mode 0640.
-- Successful login creates a 12-hour in-memory session and sets an HttpOnly, SameSite=Strict, Secure cookie.
+- Successful login creates a 12-hour in-memory session and sets an HttpOnly, SameSite=Strict cookie. The Secure attribute is added automatically for HTTPS requests; direct HTTP uses a non-Secure cookie.
 - Login attempts are rate-limited; cookie-authenticated state-changing requests require a matching same-origin Origin.
 - The API refuses to run as root and requires either a valid production authentication file or a private legacy Bearer token.
 - The Bearer token path remains for local development and controlled legacy compatibility; the production installer provisions username/password login.
 
 ## Runtime and deployment
 
-Production deployment is handled by web/install-console-service.sh from the repository/release root. It creates a dedicated service account, Python venv, builds the frontend if the release bundle lacks it, installs the restricted updater helper, and deploys a systemd service bound to 127.0.0.1. Default HTTP port is 8765; the terminal's option 3 updates the port and login credentials with an atomic write, service restart, health check and rollback on failure.
+Production deployment is handled by web/install-console-service.sh from the repository/release root. It creates a dedicated service account, Python venv, builds the frontend if the release bundle lacks it, installs the restricted updater helper, and deploys a systemd service. First-run setup selects 0.0.0.0 for public access or a private LAN IPv4/loopback for LAN-only access; default HTTP port is 8765. It also configures an optional advertised IP/domain, random path prefix, username and password. Terminal option 3 updates these values with atomic writes, service restart, health check and rollback on failure.
 
-Use HTTPS/WSS at the public edge. The production default enables Secure cookies; do not expose the API directly over public plain HTTP. Keep the reverse proxy on the same origin, preserve Host, set X-Forwarded-Proto correctly, and preserve WebSocket Upgrade headers.
+HTTP and HTTPS are both supported. Public HTTP is unencrypted and exposes credentials and sessions to on-path attackers; HTTPS is recommended. HTTPS requests receive Secure cookies automatically. Keep the reverse proxy on the same origin and preserve the configured random path prefix, Host, X-Forwarded-Proto and WebSocket Upgrade headers.
 
 Run exactly one Uvicorn worker because desktop tickets, display-operation lock, traffic controller, login rate limiter and the single-viewer lock are process-local.
 

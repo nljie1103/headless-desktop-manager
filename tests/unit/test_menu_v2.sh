@@ -17,24 +17,67 @@ source "$ROOT/ui/actions_v2.sh"
 hdm_root() { return 0; }
 hdm_guard_platform() { return 0; }
 hdm_warn() { printf '%s\n' "$*"; }
-hdm_confirm() { return 1; }
 preview=$(hdm_v2_uninstall_preview)
 [[ $preview == *'保留'* && $preview == *'4.2.0'* ]]
 status=0
-hdm_v2_uninstall >/dev/null || status=$?
-[[ $status == 2 && -L $HDM_UNINSTALL_TEST_COMMAND && -L $HDM_UNINSTALL_TEST_BASE/current ]]
-hdm_confirm() { return 0; }
-hdm_v2_uninstall > "$TMP/removed.log"
+hdm_v2_uninstall >/dev/null <<< $'1\nn' || status=$?
+[[ $status == 0 && -L $HDM_UNINSTALL_TEST_COMMAND && -L $HDM_UNINSTALL_TEST_BASE/current ]]
+hdm_v2_uninstall > "$TMP/removed.log" <<< $'1\ny'
 [[ ! -e $HDM_UNINSTALL_TEST_COMMAND && ! -L $HDM_UNINSTALL_TEST_BASE/current ]]
-[[ -f $HDM_UNINSTALL_TEST_BASE/releases/v4.2.0/hdm.sh ]]
+[[ ! -e $HDM_UNINSTALL_TEST_BASE/releases/v4.2.0 ]]
 [[ ${HDM_UNINSTALLED:-0} == 1 ]]
 # A different user's command or symlink must not be removed.
+mkdir -p "$HDM_UNINSTALL_TEST_BASE/releases/v4.2.0"
+echo '4.2.0' > "$HDM_UNINSTALL_TEST_BASE/releases/v4.2.0/VERSION"
+printf '#!/usr/bin/env bash\n' > "$HDM_UNINSTALL_TEST_BASE/releases/v4.2.0/hdm.sh"
 ln -s "$HDM_UNINSTALL_TEST_BASE/releases/v4.2.0" "$HDM_UNINSTALL_TEST_BASE/current"
 echo other > "$TMP/other"
 ln -s "$TMP/other" "$HDM_UNINSTALL_TEST_COMMAND"
 status=0
 hdm_v2_uninstall >/dev/null || status=$?
 [[ $status == 2 && -L $HDM_UNINSTALL_TEST_COMMAND && -L $HDM_UNINSTALL_TEST_BASE/current ]]
+# Optional configuration deletion removes only /etc/hdm, not persistent state.
+export HDM_UNINSTALL_TEST_BASE="$TMP/installed/config-case"
+export HDM_UNINSTALL_TEST_COMMAND="$TMP/bin/hdm-config"
+export HDM_UNINSTALL_TEST_CONFIG="$TMP/etc-hdm"
+mkdir -p "$HDM_UNINSTALL_TEST_BASE/releases/v4.3.0" "$HDM_UNINSTALL_TEST_CONFIG"
+echo '4.3.0' > "$HDM_UNINSTALL_TEST_BASE/releases/v4.3.0/VERSION"
+printf '#!/usr/bin/env bash\n' > "$HDM_UNINSTALL_TEST_BASE/releases/v4.3.0/hdm.sh"
+echo auth > "$HDM_UNINSTALL_TEST_CONFIG/web-auth.json"
+ln -s "$HDM_UNINSTALL_TEST_BASE/releases/v4.3.0" "$HDM_UNINSTALL_TEST_BASE/current"
+ln -s "$HDM_UNINSTALL_TEST_BASE/current/hdm.sh" "$HDM_UNINSTALL_TEST_COMMAND"
+hdm_v2_uninstall <<< $'2\ny' > "$TMP/config-removed.log"
+[[ ! -e $HDM_UNINSTALL_TEST_CONFIG && ! -e $HDM_UNINSTALL_TEST_BASE/releases ]]
+[[ ${HDM_UNINSTALLED:-0} == 1 ]]
+
+# Desktop cleanup is limited to named desktop packages and blocks APT cascades.
+cat > "$TMP/bin/apt-get" <<'MOCK'
+#!/usr/bin/env bash
+if [[ $1 == -s ]]; then
+  if [[ $APT_UNINSTALL_UNSAFE == 1 ]]; then
+    printf 'Remv openssh-server [1.0]\n'
+  else
+    printf 'Remv xfce4-session [4.18]\nRemv gdm3 [45]\n'
+  fi
+else
+  printf '%s\n' "$*" >> "$APT_UNINSTALL_CALLS"
+fi
+MOCK
+chmod +x "$TMP/bin/apt-get"
+export PATH="$TMP/bin:$PATH" APT_UNINSTALL_CALLS="$TMP/apt-calls.log" APT_UNINSTALL_UNSAFE=0
+hdm_installed() { [[ $1 == xfce4-session || $1 == gdm3 ]]; }
+hdm_type() { echo apt; }
+hdm_has() { command -v "$1" >/dev/null 2>&1; }
+hdm_v2_desktop_cleanup_plan
+set -- "${HDM_UNINSTALL_DESKTOP_PACKAGES[@]}"
+[[ $# == 2 ]]
+hdm_v2_desktop_cleanup_execute
+grep -q '^-y remove xfce4-session gdm3$' "$APT_UNINSTALL_CALLS"
+APT_UNINSTALL_UNSAFE=1
+status=0
+hdm_v2_desktop_cleanup_plan >/dev/null || status=$?
+[[ $status == 2 ]]
+
 # The compact menu exposes real service management and no legacy diagnosis maze.
 source "$ROOT/ui/menu.sh"
 HDM_ROOT=$ROOT

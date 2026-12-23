@@ -14,6 +14,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from hdm_web.config import Settings
 from hdm_web.auth import SessionStore
+from hdm_web.path_prefix import AccessPathMiddleware
 from hdm_web.desktop import DesktopTicketStore
 from hdm_web.main import app
 from hdm_web.traffic import DesktopTrafficController
@@ -116,20 +117,48 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn("<html", response.text.lower())
         self.assertIn("HDM", response.text)
 
+    def test_built_frontend_and_assets_load_under_the_random_path(self):
+        from hdm_web import main as main_module
+        frontend = Path(main_module.__file__).resolve().parents[2] / "frontend" / "dist" / "index.html"
+        if not frontend.is_file():
+            self.skipTest("frontend build output is not present in this test job")
+        prefix = "/Abc_def-12345678"
+        client = TestClient(AccessPathMiddleware(app, prefix))
+        response = client.get(prefix + "/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('src="./assets/', response.text)
+        asset_name = response.text.split('src="./assets/', 1)[1].split('"', 1)[0]
+        asset = client.get(prefix + "/assets/" + asset_name)
+        self.assertEqual(asset.status_code, 200)
+        self.assertGreater(len(asset.content), 100)
+
+    def test_secret_path_prefix_protects_routes_and_scopes_session_cookie(self):
+        from dataclasses import replace
+        prefix = "/Abc_def-12345678"
+        app.state.settings = replace(app.state.settings, base_path=prefix)
+        client = TestClient(AccessPathMiddleware(app, prefix), base_url="http://console.example.test")
+        self.assertEqual(client.get(prefix + "/api/v1/health").status_code, 200)
+        self.assertEqual(client.get("/api/v1/health").status_code, 404)
+        response = client.post(prefix + "/api/v1/auth/login", json={
+            "username": self.auth_username, "password": self.auth_password,
+        }, headers={"Origin": "http://console.example.test"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("path=" + prefix.lower() + "/", response.headers["set-cookie"].lower())
+
     def test_health_is_minimal_and_public(self):
         response = self.client.get("/api/v1/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
         self.assertNotIn("system", response.json())
 
-    def test_login_sets_secure_cookie_when_production_transport_is_configured(self):
+    def test_plain_http_cookie_is_not_marked_secure_even_if_legacy_setting_is_true(self):
         from dataclasses import replace
         app.state.settings = replace(app.state.settings, cookie_secure=True)
         response = self.client.post("/api/v1/auth/login", json={
             "username": self.auth_username, "password": self.auth_password,
         }, headers={"Origin": "http://127.0.0.1"})
         self.assertEqual(response.status_code, 200)
-        self.assertIn("secure", response.headers["set-cookie"].lower())
+        self.assertNotIn("secure", response.headers["set-cookie"].lower())
 
     def test_username_password_login_sets_httponly_session_cookie(self):
         response = self.client.post("/api/v1/auth/login", json={
@@ -169,13 +198,19 @@ class ApiContractTests(unittest.TestCase):
         )
         self.assertEqual(allowed.status_code, 200)
 
-    def test_remote_http_login_is_rejected_before_password_verification(self):
+    def test_remote_http_login_is_allowed_and_receives_non_secure_cookie(self):
         remote = TestClient(app, base_url="http://console.example.test")
         response = remote.post("/api/v1/auth/login", json={
             "username": self.auth_username, "password": self.auth_password,
         }, headers={"Origin": "http://console.example.test"})
-        self.assertEqual(response.status_code, 403)
-        self.assertIn("HTTPS", response.json()["detail"])
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("secure", response.headers["set-cookie"].lower())
+        protected = remote.post(
+            "/api/v1/desktop/display",
+            json={"resolution": "1920x1080"},
+            headers={"Origin": "http://console.example.test"},
+        )
+        self.assertEqual(protected.status_code, 200)
 
     def test_remote_https_login_is_allowed(self):
         remote = TestClient(app, base_url="https://console.example.test")

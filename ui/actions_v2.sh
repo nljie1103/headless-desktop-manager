@@ -195,80 +195,283 @@ hdm_v2_protocol_info() {
 hdm_v2_install_paths() {
   HDM_V2_INSTALL_BASE=/opt/hdm
   HDM_V2_COMMAND_PATH=/usr/local/bin/hdm
+  HDM_V2_CONFIG_PATH=/etc/hdm
   if [[ ${HDM_TEST_MODE:-0} == 1 ]]; then
     local base=${HDM_UNINSTALL_TEST_BASE:-} cmd=${HDM_UNINSTALL_TEST_COMMAND:-}
+    local config=${HDM_UNINSTALL_TEST_CONFIG:-}
     if [[ $base == /tmp/* && $cmd == /tmp/* && $base != *'..'* && $cmd != *'..'* ]]; then
-      HDM_V2_INSTALL_BASE=$base
-      HDM_V2_COMMAND_PATH=$cmd
+      HDM_V2_INSTALL_BASE=$base HDM_V2_COMMAND_PATH=$cmd
+      if [[ $config == /tmp/* && $config != *'..'* ]]; then HDM_V2_CONFIG_PATH=$config; fi
     else
-      hdm_warn '测试模式卸载路径无效，拒绝执行。'
-      return 2
+      hdm_warn '测试模式卸载路径无效，拒绝执行。'; return 2
     fi
   fi
 }
+
+
+hdm_v2_validate_safe_parent_chain() {
+  local dir
+  dir=$(dirname -- "$1") || return 2
+  while [[ $dir != / && $dir != /etc ]]; do
+    [[ -d $dir && ! -L $dir && $(stat -c '%u' -- "$dir" 2>/dev/null) == 0 ]] || return 2
+    dir=$(dirname -- "$dir")
+  done
+}
+
+hdm_v2_validate_owned_unit() {
+  local path=$1 template=$2 mode
+  [[ -e $path || -L $path ]] || return 0
+  hdm_v2_validate_safe_parent_chain "$path" || return 2
+  [[ -f $path && ! -L $path && $(stat -c '%u' -- "$path" 2>/dev/null) == 0 ]] || return 2
+  mode=$(stat -c '%a' -- "$path" 2>/dev/null) || return 2
+  (( (8#$mode & 022) == 0 )) || return 2
+  cmp -s -- "$template" "$path"
+}
+
+hdm_v2_validate_xvfb_unit() {
+  local path=/etc/systemd/system/hdm-xvfb.service mode
+  [[ -e $path || -L $path ]] || return 0
+  hdm_v2_validate_safe_parent_chain "$path" || return 2
+  [[ -f $path && ! -L $path && $(stat -c '%u' -- "$path" 2>/dev/null) == 0 ]] || return 2
+  mode=$(stat -c '%a' -- "$path" 2>/dev/null) || return 2
+  (( (8#$mode & 022) == 0 )) || return 2
+  grep -Fxq 'Description=HDM isolated Xvfb' "$path"
+}
+
+hdm_v2_validate_owned_display_file() {
+  local path=$1 mode
+  [[ -e $path || -L $path ]] || return 0
+  hdm_v2_validate_safe_parent_chain "$path" || return 2
+  [[ -f $path && ! -L $path && $(stat -c '%u' -- "$path" 2>/dev/null) == 0 ]] || return 2
+  mode=$(stat -c '%a' -- "$path" 2>/dev/null) || return 2
+  (( (8#$mode & 022) == 0 )) || return 2
+  case "$path" in
+    /etc/X11/xorg.conf.d/20-hdm-dummy.conf) grep -Fq 'Managed by HDM' "$path";;
+    /etc/modules-load.d/hdm-vkms.conf) [[ $(cat "$path") == vkms ]];;
+    /etc/lightdm/lightdm.conf.d/99-zz-hdm-session.conf)
+      [[ $(cat "$path") == $'[Seat:*]\nuser-session=xfce' || $(cat "$path") == $'[Seat:*]\nuser-session=mate' ]];;
+    *) return 2;;
+  esac
+}
+
+hdm_v2_uninstall_preflight_files() {
+  local delete_config=$1 remove_desktop=$2 installed unit path
+  [[ ${HDM_TEST_MODE:-0} == 1 ]] && return 0
+  installed=$(readlink -f -- "$HDM_V2_INSTALL_BASE/current") || return 2
+  for unit in hdm-recovery.service hdm-recovery.timer; do
+    hdm_v2_validate_owned_unit "/etc/systemd/system/$unit" "$installed/templates/systemd/$unit" || {
+      hdm_warn "检测到已修改或非 HDM 所有的 $unit，拒绝删除。"; return 2;
+    }
+  done
+  if ((delete_config || remove_desktop)); then
+    hdm_v2_validate_xvfb_unit || {
+      hdm_warn '检测到已修改或非 HDM 所有的 hdm-xvfb.service，拒绝删除。'; return 2;
+    }
+    for path in /etc/X11/xorg.conf.d/20-hdm-dummy.conf /etc/modules-load.d/hdm-vkms.conf /etc/lightdm/lightdm.conf.d/99-zz-hdm-session.conf; do
+      hdm_v2_validate_owned_display_file "$path" || {
+        hdm_warn "检测到非 HDM 自建的配置文件 $path，拒绝删除。"; return 2;
+      }
+    done
+  fi
+  if [[ -e $HDM_STATE || -L $HDM_STATE ]]; then
+    [[ -d $HDM_STATE && ! -L $HDM_STATE && $(stat -c '%u' -- "$HDM_STATE" 2>/dev/null) == 0 ]] || {
+      hdm_warn 'HDM 状态目录类型或所有者异常，拒绝卸载。'; return 2;
+    }
+    hdm_v2_validate_safe_parent_chain "$HDM_STATE/pending-rollback" || return 2
+  fi
+  if [[ -e $HDM_STATE/pending-rollback || -L $HDM_STATE/pending-rollback ]]; then
+    [[ -f $HDM_STATE/pending-rollback && ! -L $HDM_STATE/pending-rollback ]] || {
+      hdm_warn '待回滚状态文件类型异常，拒绝卸载。'; return 2;
+    }
+  fi
+}
+
+hdm_v2_uninstall_cleanup_owned_files() {
+  local delete_config=$1 remove_desktop=$2 changed=0
+  local pending=$HDM_STATE/pending-rollback
+  [[ ${HDM_TEST_MODE:-0} == 1 ]] && return 0
+  if [[ -e /etc/systemd/system/hdm-recovery.timer || -e /etc/systemd/system/hdm-recovery.service ]]; then
+    command -v systemctl >/dev/null 2>&1 || return 1
+    if systemctl is-active --quiet hdm-recovery.service; then
+      systemctl stop hdm-recovery.service >/dev/null 2>&1 || return 1
+    fi
+    if [[ -e /etc/systemd/system/hdm-recovery.timer ]]; then
+      systemctl disable --now hdm-recovery.timer >/dev/null 2>&1 || return 1
+    fi
+    rm -f -- /etc/systemd/system/hdm-recovery.timer /etc/systemd/system/hdm-recovery.service || return 1
+    changed=1
+  fi
+  if ((delete_config || remove_desktop)); then
+    if [[ -e /etc/systemd/system/hdm-xvfb.service ]]; then
+      command -v systemctl >/dev/null 2>&1 || return 1
+      systemctl disable --now hdm-xvfb.service >/dev/null 2>&1 || return 1
+      rm -f -- /etc/systemd/system/hdm-xvfb.service || return 1
+      changed=1
+    fi
+    rm -f -- /etc/X11/xorg.conf.d/20-hdm-dummy.conf \
+      /etc/modules-load.d/hdm-vkms.conf \
+      /etc/lightdm/lightdm.conf.d/99-zz-hdm-session.conf || return 1
+  fi
+  if [[ -e $pending ]]; then rm -f -- "$pending" || return 1; fi
+  if ((changed)); then systemctl daemon-reload || return 1; fi
+}
+
 hdm_v2_uninstall_preview() {
   hdm_v2_install_paths || return $?
-  local base=$HDM_V2_INSTALL_BASE cmd=$HDM_V2_COMMAND_PATH current
+  local base=$HDM_V2_INSTALL_BASE cmd=$HDM_V2_COMMAND_PATH current installed expected
   current=$base/current
-  local expected installed
-  printf 'HDM 管理器卸载预览（仅清理入口，保留安装文件及数据）\n'
-  printf '  程序入口：%s\n' "$cmd"
-  printf '  当前版本指针：%s\n' "$current"
-  if [[ ! -L $current ]]; then
-    hdm_warn '未发现 HDM 当前版本符号链接，不执行卸载。'
-    return 2
-  fi
+  [[ -L $current ]] || { hdm_warn '未发现 HDM 当前版本符号链接。'; return 2; }
   installed=$(readlink -f -- "$current" 2>/dev/null) || return 2
-  case "$installed" in
-    "$base"/releases/v*) ;;
-    *) hdm_warn '当前版本不是 HDM 管理的版本目录，拒绝卸载。'; return 2;;
-  esac
-  [[ -f $installed/hdm.sh && -f $installed/VERSION ]] || {
-    hdm_warn 'HDM 当前版本文件不完整，拒绝卸载。'; return 2;
-  }
+  case "$installed" in "$base"/releases/v*) ;; *) hdm_warn '当前版本不是 HDM 管理的目录。'; return 2;; esac
+  [[ -f $installed/hdm.sh && -f $installed/VERSION ]] || { hdm_warn 'HDM 当前版本文件不完整。'; return 2; }
   if [[ -e $cmd || -L $cmd ]]; then
-    [[ -L $cmd ]] || { hdm_warn '现有 hdm 命令不是符号链接，拒绝覆盖或删除。'; return 2; }
+    [[ -L $cmd ]] || { hdm_warn '现有 hdm 命令不是符号链接。'; return 2; }
     expected=$(readlink -f -- "$cmd" 2>/dev/null) || return 2
-    [[ $expected == "$installed/hdm.sh" ]] || {
-      hdm_warn 'hdm 命令链接到其他程序，拒绝删除。'; return 2;
-    }
+    [[ $expected == "$installed/hdm.sh" ]] || { hdm_warn 'hdm 命令链接到其他程序。'; return 2; }
   fi
-  printf '  当前版本：%s\n' "$(cat "$installed/VERSION")"
-  printf '  将移除：HDM 命令入口与 current 版本链接。\n'
-  if [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service || -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater || -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater || -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]; then
-    printf '  将停止并移除：HDM Web 服务单元与 HDM 专用 updater sudoers 入口。\n'
+  if [[ ${HDM_TEST_MODE:-0} != 1 ]]; then
+    [[ ! -L $base && ( ! -e $base/releases || ( -d $base/releases && ! -L $base/releases ) ) ]] || { hdm_warn 'HDM 安装目录结构异常。'; return 2; }
+    [[ ! -L $HDM_V2_CONFIG_PATH && ( ! -e $HDM_V2_CONFIG_PATH || -d $HDM_V2_CONFIG_PATH ) ]] || { hdm_warn 'HDM 配置目录结构异常。'; return 2; }
+    [[ ! -L $base/web-venv && ( ! -e $base/web-venv || -d $base/web-venv ) ]] || { hdm_warn 'Web Python 环境路径异常。'; return 2; }
   fi
-  printf '  保留：%s/releases/ 中的历史版本。\n' "$base"
-  printf '  保留：/etc/hdm（含登录密码哈希）、/var/lib/hdm、/var/lib/hdm-web、/var/cache/hdm、/var/log/hdm。\n'
-  printf '  不处理：Xorg、GNOME、XFCE、MATE、GDM3、LightDM、RustDesk 及其服务。\n'
-  printf '  安装目录保留用于恢复；之后可再次运行 install.sh 恢复管理器。\n'
+  if [[ ${HDM_TEST_MODE:-0} != 1 ]] && {
+    [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service ||
+       -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ||
+       -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ||
+       -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]
+  }; then
+    [[ -x $installed/web/uninstall-console-service.sh ]] || { hdm_warn '找不到 Web 控制台卸载程序。'; return 2; }
+  fi
+  hdm_v2_uninstall_preflight_files 0 0 || return $?
+  printf 'HDM %s：移除程序、服务和命令入口；配置及桌面软件默认保留。\n' "$(cat "$installed/VERSION")"
 }
+
+hdm_v2_desktop_cleanup_plan() {
+  local pkg line name found output
+  local -a candidates=(ubuntu-desktop ubuntu-desktop-minimal gnome-shell gnome-session gnome-session-bin xfce4 xfce4-goodies xfce4-session mate-desktop-environment mate-desktop-environment-core mate-desktop-environment-extras mate-session-manager gdm3 lightdm xserver-xorg-video-dummy xvfb)
+  HDM_UNINSTALL_DESKTOP_PACKAGES=()
+  for pkg in "${candidates[@]}"; do hdm_installed "$pkg" && HDM_UNINSTALL_DESKTOP_PACKAGES+=("$pkg"); done
+  ((${#HDM_UNINSTALL_DESKTOP_PACKAGES[@]} == 0)) && return 0
+  [[ $(hdm_type) == apt ]] && hdm_has apt-get || { hdm_warn '桌面组件自动卸载需要 Debian/Ubuntu APT。'; return 2; }
+  output=$(LC_ALL=C apt-get -s remove "${HDM_UNINSTALL_DESKTOP_PACKAGES[@]}" 2>&1) || { hdm_warn '桌面组件卸载预检查失败。'; return 2; }
+  local -a removed=()
+  while IFS= read -r line; do
+    if [[ $line =~ ^Remv[[:space:]]+([^[:space:]]+) ]]; then
+      name=${BASH_REMATCH[1]%%:*}; found=0
+      for pkg in "${HDM_UNINSTALL_DESKTOP_PACKAGES[@]}"; do [[ $name == "$pkg" ]] && found=1; done
+      if (( ! found )); then hdm_warn "APT 计划额外删除 $name，已阻止。"; return 2; fi
+      case "$name" in
+        xserver-xorg-video-dummy) ;;
+        bash|sudo|systemd*|libc6|apt|dpkg|coreutils|base-files|openssh-server|network-manager|linux-image*|xorg|xserver-xorg*|rustdesk)
+          hdm_warn "APT 计划删除受保护组件 $name，已阻止。"; return 2;;
+      esac
+      removed+=("$name")
+    fi
+  done <<< "$output"
+  ((${#removed[@]} > 0)) || { hdm_warn 'APT 未返回可确认的桌面软件删除计划。'; return 2; }
+}
+
+hdm_v2_desktop_cleanup_execute() {
+  hdm_v2_desktop_cleanup_plan || return $?
+  ((${#HDM_UNINSTALL_DESKTOP_PACKAGES[@]} == 0)) && return 0
+  DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get -y remove "${HDM_UNINSTALL_DESKTOP_PACKAGES[@]}"
+}
+
+hdm_v2_uninstall_worker() {
+  local delete_config=$1 remove_desktop=$2
+  local base=$HDM_V2_INSTALL_BASE cmd=$HDM_V2_COMMAND_PATH config=$HDM_V2_CONFIG_PATH installed
+  installed=$(readlink -f -- "$base/current") || return 1
+  case "$installed" in "$base"/releases/v*) ;; *) echo 'HDM 当前版本路径发生变化，停止卸载。' >&2; return 1;; esac
+  [[ -f $installed/hdm.sh && -f $installed/VERSION ]] || { echo 'HDM 当前版本文件不完整，停止卸载。' >&2; return 1; }
+  if [[ ${HDM_TEST_MODE:-0} != 1 ]] && getent passwd hdm-web >/dev/null 2>&1; then
+    local account home shell
+    account=$(getent passwd hdm-web); IFS=: read -r _ _ _ _ _ home shell <<< "$account"
+    [[ $home == /var/lib/hdm-web && $shell == /usr/sbin/nologin ]] || { echo 'hdm-web 账户属性异常。' >&2; return 1; }
+  fi
+  hdm_v2_uninstall_preflight_files "$delete_config" "$remove_desktop" || return $?
+  if ((remove_desktop)); then hdm_v2_desktop_cleanup_execute || return $?; fi
+  hdm_v2_uninstall_cleanup_owned_files "$delete_config" "$remove_desktop" || return 1
+  if [[ ${HDM_TEST_MODE:-0} != 1 ]]; then
+    if [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service ||
+          -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ||
+          -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater ||
+          -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]; then
+      bash "$installed/web/uninstall-console-service.sh" || return 1
+    fi
+    if getent passwd hdm-web >/dev/null 2>&1; then
+      userdel hdm-web || return 1
+    fi
+    if getent group hdm-web >/dev/null 2>&1; then
+      local group_line members
+      group_line=$(getent group hdm-web); members=${group_line##*:}
+      [[ -n $members ]] || groupdel hdm-web || return 1
+    fi
+  fi
+  if ((delete_config)); then
+    [[ ${HDM_TEST_MODE:-0} == 1 ]] || [[ ! -L $config && ( ! -e $config || -d $config ) ]] || return 1
+    [[ ! -d $config ]] || rm -rf -- "$config"
+  fi
+  [[ ! -L $base/web-venv && ( ! -e $base/web-venv || -d $base/web-venv ) ]] || return 1
+  [[ ! -L $base/releases && ( ! -e $base/releases || -d $base/releases ) ]] || return 1
+  [[ ! -L $cmd || $(readlink -f -- "$cmd" 2>/dev/null) == "$installed/hdm.sh" ]] || return 1
+  [[ -L $cmd ]] && rm -- "$cmd"
+  [[ -L $base/current ]] && rm -- "$base/current"
+  [[ -d $base/web-venv ]] && rm -rf -- "$base/web-venv"
+  [[ -d $base/releases ]] && rm -rf -- "$base/releases"
+  rmdir "$base" 2>/dev/null || true
+}
+
+hdm_v2_uninstall_progress() {
+  local delete_config=$1 remove_desktop=$2 log pid rc=0 frame=0 width=24 start bar i
+  log=$(mktemp /tmp/hdm-uninstall.XXXXXXXX.log) || return 1
+  (hdm_v2_uninstall_worker "$delete_config" "$remove_desktop") >"$log" 2>&1 &
+  pid=$!
+  if [[ -t 1 ]]; then
+    while kill -0 "$pid" 2>/dev/null; do
+      start=$((frame % (width + 8) - 8)); bar=''
+      for ((i=0; i<width; i++)); do
+        if (( i >= start && i < start + 8 )); then bar+='#'; else bar+=' '; fi
+      done
+      printf '\rHDM 卸载中 [%s]' "$bar"; frame=$((frame + 1)); sleep 0.12
+    done
+  else
+    printf 'HDM 卸载中...\n'
+  fi
+  wait "$pid" || rc=$?
+  if [[ -t 1 ]]; then printf '\r\033[2K'; fi
+  if ((rc == 0)); then
+    rm -f -- "$log"; HDM_UNINSTALLED=1
+    printf 'HDM 卸载完成（配置：%s；桌面组件：%s）。\n' "$([[ $delete_config == 1 ]] && echo 已删除 || echo 保留)" "$([[ $remove_desktop == 1 ]] && echo 已卸载 || echo 保留)"
+    return 0
+  fi
+  printf 'HDM 卸载失败，日志：%s\n' "$log" >&2
+  return "$rc"
+}
+
 hdm_v2_uninstall() {
   hdm_root && hdm_guard_platform || return 1
-  if [[ ${HDM_QUICK_APPROVED:-0} == 1 ]]; then
-    hdm_v2_uninstall_preview >/dev/null || return $?
-  else
-    hdm_v2_uninstall_preview || return $?
-    hdm_confirm '确认移除 HDM 菜单启动入口？安装版本、配置和日志仍会保留。' || {
-      hdm_warn '已取消 HDM 管理器卸载。'
-      return 2
-    }
-    # Revalidate paths after the confirmation to prevent stale/symlink targets.
-    hdm_v2_uninstall_preview >/dev/null || return $?
+  hdm_v2_uninstall_preview >/dev/null || return $?
+  local choice delete_config=0 remove_desktop=0 answer
+  printf '\nHDM 卸载范围\n1. 仅卸载 HDM（保留配置和桌面）\n2. 同时删除 HDM 配置文件\n3. 同时卸载桌面环境和登录管理器\n4. 删除配置并卸载桌面环境\n0. 取消\n'
+  hdm_prompt '请选择 > ' choice || return 0
+  case "$choice" in
+    1) ;;
+    2) delete_config=1;;
+    3) remove_desktop=1;;
+    4) delete_config=1; remove_desktop=1;;
+    0|q|Q|'') printf '已取消。\n'; return 0;;
+    *) hdm_warn '无效选择，未执行卸载。'; return 2;;
+  esac
+  hdm_v2_uninstall_preflight_files "$delete_config" "$remove_desktop" || return $?
+  if ((remove_desktop)); then
+    hdm_v2_desktop_cleanup_plan >/dev/null || return $?
+    printf '注意：卸载桌面环境可能中断当前图形远程会话；保留 Xorg、RustDesk 和用户文件。\n'
   fi
-  local base=$HDM_V2_INSTALL_BASE cmd=$HDM_V2_COMMAND_PATH
-  if [[ -e /etc/systemd/system/hdm-web.service || -L /etc/systemd/system/hdm-web.service || -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater || -e /usr/local/sbin/hdm-web-updater || -L /usr/local/sbin/hdm-web-updater || -e /usr/local/lib/hdm-web/start.sh || -L /usr/local/lib/hdm-web/start.sh ]]; then
-    [[ -x $HDM_ROOT/web/uninstall-console-service.sh ]] || {
-      hdm_warn '找不到 Web Console 卸载器，拒绝删除 current 指针以免留下孤立服务。'
-      return 1
-    }
-    bash "$HDM_ROOT/web/uninstall-console-service.sh" || return 1
-  fi
-  if [[ -L $cmd ]]; then rm -- "$cmd" || return 1; fi
-  [[ -L $base/current ]] && rm -- "$base/current"
-  HDM_UNINSTALLED=1
-  printf 'HDM 菜单入口已卸载。Web 服务已停止；历史版本、配置、日志和所有桌面软件保持不变。\n'
-  printf '重新安装可从已下载源码目录执行 sudo bash install.sh --local。\n'
+  printf '确认卸载所选内容？输入 y 继续，其他输入取消。'
+  IFS= read -r answer || return 0
+  [[ $answer == y || $answer == Y ]] || { printf '已取消。\n'; return 0; }
+  hdm_v2_install_paths || return $?
+  hdm_v2_uninstall_progress "$delete_config" "$remove_desktop"
 }
 
 hdm_v2_dispatch() {

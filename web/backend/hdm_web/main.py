@@ -30,6 +30,7 @@ from .desktop import DesktopTicketStore, can_connect_vnc, vnc_listener_is_loopba
 from .desktop_inventory import DesktopInventoryError, detect_desktop_environment
 from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedDesktopResolution
 from .traffic import DesktopTrafficController
+from .path_prefix import AccessPathMiddleware
 from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
 
 
@@ -139,9 +140,9 @@ async def login(request: LoginRequest, http_request: Request):
         value=session,
         max_age=SESSION_TTL_SECONDS,
         httponly=True,
-        secure=settings.cookie_secure or http_request.url.scheme == "https",
+        secure=http_request.url.scheme == "https",
         samesite="strict",
-        path="/",
+        path=(settings.base_path.rstrip("/") + "/") if settings.base_path else "/",
     )
     return response
 
@@ -167,9 +168,9 @@ async def logout(http_request: Request):
     )
     response.delete_cookie(
         key=SESSION_COOKIE,
-        path="/",
+        path=(app.state.settings.base_path.rstrip("/") + "/") if app.state.settings.base_path else "/",
         httponly=True,
-        secure=app.state.settings.cookie_secure or http_request.url.scheme == "https",
+        secure=http_request.url.scheme == "https",
         samesite="strict",
     )
     return response
@@ -486,3 +487,8 @@ if (_novnc_dir / "core" / "rfb.js").is_file():
 _frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if (_frontend_dir / "index.html").is_file():
     app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
+
+# Production deployments use an unguessable path segment in front of every
+# API, static asset and WebSocket route. An empty prefix remains available for
+# local development and unit tests.
+app.add_middleware(AccessPathMiddleware, prefix=os.environ.get("HDM_WEB_BASE_PATH", ""))
