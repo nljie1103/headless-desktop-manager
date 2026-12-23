@@ -452,7 +452,7 @@ hdm_v2_uninstall() {
   hdm_root && hdm_guard_platform || return 1
   hdm_v2_uninstall_preview >/dev/null || return $?
   local choice delete_config=0 remove_desktop=0 answer
-  printf '\nHDM 卸载范围\n1. 仅卸载 HDM（保留配置和桌面）\n2. 同时删除 HDM 配置文件\n3. 同时卸载桌面环境和登录管理器\n4. 删除配置并卸载桌面环境\n0. 取消\n'
+  printf '\nHDM 卸载范围\n1. 卸载 HDM（保留配置文件及桌面环境）\n2. 卸载 HDM 及配置文件（保留桌面环境）\n3. 卸载 HDM、桌面环境及登录管理器（保留 /etc/hdm 配置文件）\n4. 卸载 HDM、配置文件、桌面环境及登录管理器\n0. 返回\n'
   hdm_prompt '请选择 > ' choice || return 0
   case "$choice" in
     1) ;;
@@ -465,8 +465,9 @@ hdm_v2_uninstall() {
   hdm_v2_uninstall_preflight_files "$delete_config" "$remove_desktop" || return $?
   if ((remove_desktop)); then
     hdm_v2_desktop_cleanup_plan >/dev/null || return $?
-    printf '注意：卸载桌面环境可能中断当前图形远程会话；保留 Xorg、RustDesk 和用户文件。\n'
+    printf '注意：卸载桌面环境可能中断图形远程会话，并清理 HDM 自有显示配置；保留 Xorg 核心、RustDesk 和用户文件。\n'
   fi
+  printf '卸载内容：HDM 程序；/etc/hdm 配置：%s；桌面环境及登录管理器：%s。\n' "$([[ $delete_config == 1 ]] && echo 删除 || echo 保留)" "$([[ $remove_desktop == 1 ]] && echo 卸载 || echo 保留)"
   printf '确认卸载所选内容？输入 y 继续，其他输入取消。'
   IFS= read -r answer || return 0
   [[ $answer == y || $answer == Y ]] || { printf '已取消。\n'; return 0; }

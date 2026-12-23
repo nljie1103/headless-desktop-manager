@@ -78,6 +78,25 @@ status=0
 hdm_v2_desktop_cleanup_plan >/dev/null || status=$?
 [[ $status == 2 ]]
 
+# Each numbered option always removes HDM; the two independent flags match the displayed scope.
+APT_UNINSTALL_UNSAFE=0
+(
+  hdm_v2_uninstall_preview() { return 0; }
+  hdm_v2_uninstall_preflight_files() { return 0; }
+  hdm_v2_install_paths() { return 0; }
+  hdm_v2_uninstall_progress() { printf 'FLAGS:%s:%s\n' "$1" "$2"; }
+  for row in '1:0:0' '2:1:0' '3:0:1' '4:1:1'; do
+    IFS=: read -r choice cfg desktop <<< "$row"
+    output=$(hdm_v2_uninstall <<< "$choice"$'\n'y)
+    grep -q "FLAGS:$cfg:$desktop" <<< "$output"
+    grep -Fq '3. 卸载 HDM、桌面环境及登录管理器（保留 /etc/hdm 配置文件）' <<< "$output"
+    grep -Fq '4. 卸载 HDM、配置文件、桌面环境及登录管理器' <<< "$output"
+    grep -Fq '卸载内容：HDM 程序' <<< "$output"
+  done
+  output=$(hdm_v2_uninstall <<< '0')
+  [[ $output != *FLAGS:* ]]
+)
+
 # The compact menu exposes real service management and no legacy diagnosis maze.
 source "$ROOT/ui/menu.sh"
 HDM_ROOT=$ROOT

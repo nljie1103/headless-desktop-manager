@@ -34,12 +34,12 @@ HDM Headless Desktop Manager
 2. **更新 HDM**：安装最新正式 Release，使用现有归档验证和原子版本切换，保留旧版本供回滚；成功后重新部署/校验 Web Console 运行环境并重启服务，不重置端口和登录凭据。
 3. **控制台配置**：配置公网/内网监听模式、端口（默认 8765）、对外访问 IPv4/域名、随机访问目录、登录用户名和密码。公网模式监听 0.0.0.0；内网模式绑定私有 IPv4，没有私有地址时仅本机访问。首次安装在进度条结束后运行向导，默认生成随机访问目录、用户名和密码，所有密码输入均可见，最终在终端显示完整 URL 和凭据。HTTP 与 HTTPS 均支持；公网 HTTP 不提供 TLS 加密。配置使用原子写入，重启服务并检查带访问目录的健康地址；失败时自动恢复旧配置。中断首次设置后运行 hdm 会先显示管理菜单；选择 1. 安装 HDM 即可从本机安装目录继续，无需重新下载。
 4. **卸载 HDM**：先选择卸载范围：
-   - 1 仅卸载 HDM（保留配置和桌面软件）。
-   - 2 卸载 HDM 并删除 /etc/hdm 配置、可验证的 HDM Dummy/VKMS/LightDM/Xvfb 配置（包含控制台地址、账号和密码哈希；共享 GDM3 配置保留）。
-   - 3 卸载 HDM，并通过 APT 卸载已安装的 GNOME、XFCE、MATE、GDM3、LightDM、Xvfb 和 Xorg Dummy 软件包。
-   - 4 同时删除配置并卸载上述桌面环境、登录管理器和虚拟显示组件。
+   - 1 卸载 HDM（保留配置文件及桌面环境）。
+   - 2 卸载 HDM 及配置文件（保留桌面环境）。删除 /etc/hdm 及可验证的 HDM 自有显示配置，共享 GDM3 配置保留。
+   - 3 卸载 HDM、桌面环境及登录管理器（保留 /etc/hdm 配置文件）。清理对应 HDM 自有显示配置。
+   - 4 卸载 HDM、配置文件、桌面环境及登录管理器。
    - 0 取消。
-   选择后只需输入一次 y。确认后终端只显示动态进度条；底层卸载日志在后台记录。卸载会移除 HDM 命令、版本目录、Web 服务、HDM Web Python 虚拟环境和专用服务账户；同时取消 HDM 的显示回滚计时器。选择删除配置或桌面组件时，还会清理可验证归 HDM 所有的 Dummy、VKMS、LightDM 会话和 Xvfb 配置；不会覆盖或删除 GDM3 的共享配置文件。桌面清理包含 GNOME/XFCE/MATE、GDM3/LightDM、Xvfb 和 Xorg Dummy 驱动，只执行 APT remove，不执行 purge 或 autoremove；如果 APT 计划额外删除 SSH、网络、系统基础组件、Xorg 或 RustDesk，会拒绝执行。用户主目录、Xorg、RustDesk、/var/lib/hdm、/var/lib/hdm-web、缓存和日志默认保留。
+   选择后显示具体卸载范围，只需输入一次 y。确认后终端只显示动态进度条；底层卸载日志在后台记录。卸载会移除 HDM 命令、版本目录、Web 服务、HDM Web Python 虚拟环境和专用服务账户；同时取消 HDM 的显示回滚计时器。选择删除配置或桌面组件时，还会清理可验证归 HDM 所有的 Dummy、VKMS、LightDM 会话和 Xvfb 配置；不会覆盖或删除 GDM3 的共享配置文件。桌面清理包含 GNOME/XFCE/MATE、GDM3/LightDM、Xvfb 和 Xorg Dummy 驱动，只执行 APT remove，不执行 purge 或 autoremove；如果 APT 计划额外删除 SSH、网络、系统基础组件、Xorg 或 RustDesk，会拒绝执行。用户主目录、Xorg、RustDesk、/var/lib/hdm、/var/lib/hdm-web、缓存和日志默认保留。
 0. **退出**：不执行修改。
 
 ## Web 控制台运行方式

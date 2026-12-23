@@ -118,3 +118,7 @@ For local repository development, web/backend/dev/hdm wraps the repository's cur
 ## Restricted online updater
 
 The production installer provisions the root-owned fixed-operation helper for hdm-web. Its sudoers entry allows only status, versions, install-release and rollback-previous. Never grant the Web API account general sudo access or arbitrary command execution.
+
+## Web appearance and login
+
+The Vue 3 console uses a shadcn-inspired neutral theme with light/dark modes and a collapsible sidebar. Login is a standalone view with empty username/password defaults. The authenticated application is mounted only after session verification or successful login; appearance preferences alone are stored locally. Existing Element Plus widgets and the desktop transport are retained. Run the optional real Chromium UI regression after building: node tests/browser-smoke.mjs from web/frontend (Node 22 and Chromium required; set CHROMIUM_BIN to override the executable). The fixture is local and does not access a live host.

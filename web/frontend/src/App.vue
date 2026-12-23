@@ -6,7 +6,24 @@ type Json = Record<string, any>
 type Page = 'overview' | 'desktop-env' | 'desktop' | 'software' | 'rustdesk' | 'diagnosis' | 'tasks' | 'updates'
 
 const page = ref<Page>('overview')
-const loginUsername = ref('admin')
+const loginUsername = ref('')
+const sessionChecking = ref(true)
+const showLoginPassword = ref(false)
+const authenticatedUsername = ref('')
+function preference(key: string) { try { return localStorage.getItem(key) } catch { return null } }
+function savePreference(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* Storage can be unavailable. */ } }
+const savedTheme = preference('hdm.theme')
+const theme = ref<'light' | 'dark'>(savedTheme === 'dark' || (savedTheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light')
+const sidebarCollapsed = ref(preference('hdm.sidebar.collapsed') === null ? matchMedia('(max-width: 720px)').matches : preference('hdm.sidebar.collapsed') === '1')
+function applyTheme() {
+  document.documentElement.classList.toggle('dark', theme.value === 'dark')
+  document.documentElement.dataset.theme = theme.value
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.value === 'dark' ? '#09090b' : '#ffffff')
+  savePreference('hdm.theme', theme.value)
+}
+function toggleTheme() { theme.value = theme.value === 'light' ? 'dark' : 'light'; applyTheme() }
+function toggleSidebar() { sidebarCollapsed.value = !sidebarCollapsed.value; savePreference('hdm.sidebar.collapsed', sidebarCollapsed.value ? '1' : '0') }
+applyTheme()
 const loginPassword = ref('')
 
 const APP_BASE_PATH = (() => {
@@ -83,6 +100,16 @@ const resourceHistory = ref<number[]>([])
 let resourceTimer: ReturnType<typeof setInterval> | undefined
 const lastUpdated = ref('')
 
+const navPaths: Record<string, string> = {
+  overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  'desktop-env': 'M3 5h18v14H3z M3 9h18 M7 7h.01 M10 7h.01',
+  desktop: 'M3 4h18v13H3z M8 21h8 M12 17v4',
+  software: 'M12 3 3 8l9 5 9-5-9-5z M3 8v9l9 5 9-5V8 M12 13v9',
+  rustdesk: 'M5 12h14 M15 8l4 4-4 4 M9 8l-4 4 4 4 M3 3h18v18H3z',
+  diagnosis: 'M3 12h4l3-7 4 14 3-7h4',
+  tasks: 'M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01',
+  updates: 'M20 11a8 8 0 0 0-14-5L3 9 M3 4v5h5 M4 13a8 8 0 0 0 14 5l3-3 M21 20v-5h-5',
+}
 const nav = [
   { id: 'overview', label: '总览', icon: '◫', group: '工作台' },
   { id: 'desktop-env', label: '桌面环境', icon: '▧', group: '系统管理' },
@@ -165,7 +192,7 @@ async function api(path: string, options: RequestInit = {}): Promise<Json | Json
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const response = await fetch(appPath(path), { ...options, headers, credentials: 'same-origin' })
-  if (response.status === 401) throw new Error('登录已过期，请重新登录。')
+  if (response.status === 401) { if (connected.value) resetSession(); error.value = '登录已过期，请重新登录。'; throw new Error(error.value) }
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'API 请求失败：' + response.status)
   return response.json()
 }
@@ -278,79 +305,100 @@ onBeforeUnmount(() => {
 
 async function restoreSession() {
   try {
-    const response = await fetch(appPath('/api/v1/auth/session'), { credentials: 'same-origin' })
+    const response = await fetch(appPath('/api/v1/auth/session'), { credentials: 'same-origin', cache: 'no-store' })
     if (!response.ok) return
     const session = await response.json()
-    if (typeof session.username === 'string') loginUsername.value = session.username
+    if (session.authenticated !== true) return
+    authenticatedUsername.value = typeof session.username === 'string' ? session.username : ''
     connected.value = true
-    await loadData()
-  } catch {
-    connected.value = false
-  }
+    void loadData()
+  } catch { resetSession() }
+  finally { sessionChecking.value = false }
 }
 
-async function loadData() {
-  if (!connected.value && (!loginUsername.value.trim() || !loginPassword.value)) {
+async function login() {
+  if (loading.value || sessionChecking.value || connected.value) return
+  if (!loginUsername.value.trim() || !loginPassword.value) {
     error.value = '请输入登录用户名和密码。'
     return
   }
   loading.value = true
   error.value = ''
   try {
-    if (!connected.value) {
-      const loginResponse = await fetch(appPath('/api/v1/auth/login'), {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: loginUsername.value.trim(), password: loginPassword.value }),
-      })
-      if (!loginResponse.ok) {
-        const detail = (await loginResponse.json().catch(() => ({}))).detail
-        throw new Error(detail ?? (loginResponse.status === 429 ? '登录尝试过于频繁，请稍后重试。' : '登录失败，请检查用户名和密码。'))
-      }
-      loginPassword.value = ''
+    const username = loginUsername.value.trim()
+    const response = await fetch(appPath('/api/v1/auth/login'), {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password: loginPassword.value }),
+    })
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => ({}))).detail
+      throw new Error(typeof detail === 'string' ? detail : '登录失败，请检查用户名和密码。')
     }
+    authenticatedUsername.value = username
+    loginUsername.value = ''
+    loginPassword.value = ''
+    showLoginPassword.value = false
+    page.value = 'overview'
+    connected.value = true
+    await loadData()
+  } catch (e) { error.value = e instanceof Error ? e.message : '无法连接 HDM API' }
+  finally { loading.value = false }
+}
+
+async function loadData() {
+  if (!connected.value) return
+  loading.value = true
+  error.value = ''
+  try {
     const [status, findingsResult, stages, resourcesResult] = await Promise.all([
       api('/api/v1/system/overview'),
       api('/api/v1/system/diagnosis'),
       api('/api/v1/system/desktop-chain'),
       api('/api/v1/system/resources'),
     ])
+    if (!connected.value) return
     overview.value = status as Json
     diagnosis.value = findingsResult as Json
     chain.value = stages as Json | Json[]
     liveResources.value = resourcesResult as Json
-    connected.value = true
     startResourcePolling()
     if (page.value === 'software') void loadSoftware()
     lastUpdated.value = new Date().toLocaleString()
-  } catch (e) {
-    connected.value = false
-    stopResourcePolling()
-    error.value = e instanceof Error ? e.message : '无法连接 HDM API'
-  } finally {
-    loading.value = false
-  }
+  } catch (e) { error.value = e instanceof Error ? e.message : '无法连接 HDM API' }
+  finally { loading.value = false }
 }
-async function logout() {
-  try {
-    await api('/api/v1/auth/logout', { method: 'POST' })
-  } catch {
-    // Local state is cleared even if the session has already expired.
-  }
+function resetSession() {
   connected.value = false
   stopResourcePolling()
+  stopUpdatePolling()
+  clearDesktopSyncSnapshot()
   disconnectDesktop()
-  clearLoginPassword()
+  loginUsername.value = ''
+  loginPassword.value = ''
+  showLoginPassword.value = false
+  authenticatedUsername.value = ''
   overview.value = null
   diagnosis.value = null
   software.value = null
   liveResources.value = null
-  error.value = ''
+  chain.value = null
+  desktopInventory.value = null
+  desktopStatus.value = null
+  updateInfo.value = null
+  updateTask.value = null
+  resourceHistory.value = []
+  lastUpdated.value = ''
   page.value = 'overview'
 }
-function clearLoginPassword() {
-  loginPassword.value = ''
+async function logout() {
+  if (desktopSyncOriginalResolution.value) await restoreDesktopSyncResolution('退出登录前恢复桌面分辨率')
+  try { await api('/api/v1/auth/logout', { method: 'POST' }) }
+  catch (e) {
+    if (connected.value) { error.value = e instanceof Error ? e.message : '退出登录失败，请重试。'; return }
+  }
+  resetSession()
+  error.value = ''
 }
 
 function clearDesktopSyncSnapshot() {
@@ -542,7 +590,7 @@ async function connectDesktop() {
       method: 'POST',
       credentials: 'same-origin',
     })
-    if (response.status === 401) throw new Error('登录已过期，请重新登录。')
+    if (response.status === 401) { if (connected.value) resetSession(); error.value = '登录已过期，请重新登录。'; throw new Error(error.value) }
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? '创建桌面会话失败：' + response.status)
     const session = await response.json()
     const novncModuleUrl: string = appPath('/novnc/core/rfb.js')
@@ -920,6 +968,7 @@ async function loadDesktopInventory() {
 function selectPage(id: Page) {
   if (page.value === 'desktop' && id !== 'desktop') disconnectDesktop()
   page.value = id
+  if (matchMedia('(max-width: 720px)').matches && !sidebarCollapsed.value) toggleSidebar()
   if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
   if (id === 'software' && !software.value && connected.value) void loadSoftware()
   if (id === 'desktop') void loadDesktopStatus()
@@ -929,27 +978,42 @@ function selectPage(id: Page) {
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="sidebar">
+  <main v-if="sessionChecking" class="login-page session-check" aria-busy="true">
+    <div class="brand-mark">H</div><p>正在检查登录会话…</p>
+  </main>
+  <main v-else-if="!connected" class="login-page">
+    <header class="login-header"><div class="login-brand"><div class="brand-mark">H</div><strong>HDM</strong></div><button class="icon-button theme-button" type="button" :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" @click="toggleTheme"><span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span></button></header>
+    <section class="login-card">
+      <div class="login-intro"><h1>登录控制台</h1><p>输入安装时设置的用户名和密码。</p></div>
+      <form class="login-form" @submit.prevent="login">
+        <label for="login-username">用户名</label>
+        <input id="login-username" v-model="loginUsername" name="username" type="text" autocomplete="username" placeholder="请输入用户名" required :disabled="loading" />
+        <label for="login-password">密码</label>
+        <div class="login-password-wrap"><input id="login-password" v-model="loginPassword" name="password" :type="showLoginPassword ? 'text' : 'password'" autocomplete="current-password" placeholder="请输入密码" required :disabled="loading" /><button type="button" class="password-toggle" :aria-label="showLoginPassword ? '隐藏密码' : '显示密码'" @click="showLoginPassword = !showLoginPassword">{{ showLoginPassword ? '隐藏' : '显示' }}</button></div>
+        <p v-if="error" role="alert" class="login-error">{{ error }}</p>
+        <button class="login-submit" type="submit" :disabled="loading">{{ loading ? '正在登录…' : '登录' }}</button>
+      </form>
+    </section>
+    <footer class="login-footer">Headless Desktop Manager</footer>
+  </main>
+  <div v-else class="shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+    <aside id="hdm-sidebar" class="sidebar" aria-label="管理导航">
       <div class="brand"><div class="brand-mark">H</div><div><strong>HDM</strong><span>CONTROL CENTER</span></div></div>
       <div class="server-switch"><div class="server-dot" :class="{ online: connected }"></div><div class="server-meta"><b>当前主机</b><small>{{ connected ? osName : '尚未连接' }}</small></div><span class="chevron">⌄</span></div>
       <template v-for="group in ['工作台', '系统管理', '维护']" :key="group">
         <div class="nav-label">{{ group }}</div>
-        <button v-for="item in nav.filter(n => n.group === group)" :key="item.id" class="nav-item" :class="{ active: page === item.id }" @click="selectPage(item.id as Page)">
-          <span class="nav-icon">{{ item.icon }}</span><span>{{ item.label }}</span><span v-if="item.id === 'tasks'" class="nav-soon">即将推出</span>
+        <button v-for="item in nav.filter(n => n.group === group)" :key="item.id" class="nav-item" :class="{ active: page === item.id }" :title="item.label" :aria-label="item.label" :aria-current="page === item.id ? 'page' : undefined" @click="selectPage(item.id as Page)">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navPaths[item.id]"/></svg></span><span>{{ item.label }}</span><span v-if="item.id === 'tasks'" class="nav-soon">即将推出</span>
         </button>
       </template>
       <div class="sidebar-bottom"><div class="version-line"><span>HDM Web</span><span>0.1.0</span></div><div class="version-line"><span>HDM Engine</span><span>v{{ version }}</span></div><div class="side-foot">Linux Desktop Operations</div></div>
     </aside>
 
     <main class="main">
-      <header class="topbar"><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div><div class="top-actions"><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><button v-if="connected" class="avatar logout-avatar" title="退出登录" @click="logout">退出</button></div></header>
+      <header class="topbar"><div class="topbar-leading"><button type="button" class="icon-button sidebar-toggle" :aria-expanded="!sidebarCollapsed" aria-controls="hdm-sidebar" :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" @click="toggleSidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div></div><div class="top-actions"><button type="button" class="icon-button theme-button" :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" @click="toggleTheme"><span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span></button><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><span class="account-name">{{ authenticatedUsername }}</span><button class="avatar logout-avatar" title="退出登录" @click="logout">退出</button></div></header>
       <section class="content">
         <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
-        <div v-if="!connected" class="connect-panel"><div class="connect-icon">⌘</div><div class="connect-copy"><h2>登录 HDM 控制台</h2><p>使用服务器上配置的控制台用户名和密码。登录会话采用 HttpOnly Cookie，不会将密码或会话令牌保存在浏览器本地存储。</p></div><div class="connect-form auth-connect-form"><el-input v-model="loginUsername" autocomplete="username" placeholder="登录用户名" @keyup.enter="loadData" /><el-input v-model="loginPassword" type="password" show-password autocomplete="current-password" placeholder="登录密码" @keyup.enter="loadData" /><el-button type="primary" :loading="loading" @click="loadData">登录控制台</el-button></div><div v-if="error" class="error-line">{{ error }}</div></div>
-
-        <template v-else>
           <div v-if="error" class="error-banner">{{ error }}</div>
           <template v-if="page === 'overview'">
             <div class="summary-grid">
@@ -1216,7 +1280,6 @@ function selectPage(id: Page) {
           </template>
 
           <template v-else-if="page === 'tasks'"><section class="panel full-panel"><div class="panel-heading"><div><h3>任务中心</h3><p>后台任务与实时日志将在后续里程碑加入</p></div><span class="section-tag">PLANNED</span></div><div class="empty-large"><span>≡</span><b>任务中心正在建设中</b><p>后续支持后台安装、进度推送、日志留存、失败恢复和任务互斥。</p></div></section></template>
-        </template>
         <footer class="footer">HDM · Headless Desktop Manager <span>安全优先 · 本地优先 · 可恢复</span></footer>
       </section>
     </main>

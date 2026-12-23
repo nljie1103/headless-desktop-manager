@@ -127,6 +127,8 @@ hdm_finish_install() {
 }
 hdm_exit_trap() { local rc=$?; cleanup; hdm_finish_install "$rc"; }
 trap hdm_exit_trap EXIT
+# Print the initial progress state before the asynchronous renderer starts.
+if [[ -t 3 ]]; then printf '\rHDM 安装中 [                        ]' >&3; else printf 'HDM 安装中...\n' >&3; fi
 (
   BAR_WIDTH=24
   FRAME=0
@@ -136,7 +138,7 @@ trap hdm_exit_trap EXIT
     for ((i=0; i<BAR_WIDTH; i++)); do
       if (( i >= start && i < start + 8 )); then bar+='#'; else bar+=' '; fi
     done
-    if [[ -t 3 ]]; then printf '\rHDM 安装中 [%s]' "$bar" >&3; elif (( FRAME == 0 )); then printf 'HDM 安装中...\n' >&3; fi
+    if [[ -t 3 ]]; then printf '\rHDM 安装中 [%s]' "$bar" >&3; fi
     FRAME=$((FRAME + 1))
     sleep 0.12
   done
