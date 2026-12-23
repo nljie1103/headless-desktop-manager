@@ -92,8 +92,8 @@ def auth_data(path: Path = AUTH_FILE) -> dict:
 def make_auth(username: str, password: str) -> dict:
     if not USERNAME_RE.fullmatch(username):
         raise ValueError("用户名必须为 3–32 位字母、数字、点、下划线或连字符。")
-    if not 12 <= len(password) <= 1024:
-        raise ValueError("密码长度必须为 12–1024 个字符。")
+    if not password:
+        raise ValueError("密码不能为空。")
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32)
     return {
@@ -332,7 +332,6 @@ def configure(first_run: bool = False) -> int:
     current_path = values.get("HDM_WEB_BASE_PATH") or random_access_path()
     current_auth = auth_data()
     current_username = current_auth["username"]
-    fresh_setup = values.get("HDM_WEB_SETUP_FRESH") == "1"
     setup_complete = values.get("HDM_WEB_SETUP_COMPLETE") == "1"
 
     if first_run and setup_complete:
@@ -343,7 +342,7 @@ def configure(first_run: bool = False) -> int:
     print("1. 映射到公网（监听所有 IPv4 网卡）")
     print("2. 只在内网访问（绑定内网 IPv4；没有内网地址时仅本机访问）")
     current_mode = "1" if current_host == "0.0.0.0" else "2"
-    mode_default = "2" if first_run and fresh_setup else current_mode
+    mode_default = "2" if first_run else current_mode
     raw_mode = input(f"请选择访问模式 [{mode_default}]: ").strip() or mode_default
     if raw_mode not in {"1", "2"}:
         raise ValueError("访问模式只能选择 1 或 2。")
@@ -378,7 +377,9 @@ def configure(first_run: bool = False) -> int:
     raw_path = input(f"访问目录（URL 路径，不含前后斜杠） [{path_default.lstrip('/')}]: ").strip()
     access_path = normalize_access_path(raw_path or path_default)
 
-    if first_run and fresh_setup:
+    if first_run:
+        # Any incomplete setup is a first-run setup, even when /etc/hdm
+        # survived a previous uninstall with legacy/stale FRESH=0 metadata.
         username_default = random_username()
         password_default = secrets.token_urlsafe(18)
     else:
@@ -390,7 +391,7 @@ def configure(first_run: bool = False) -> int:
     if not USERNAME_RE.fullmatch(username):
         raise ValueError("用户名必须为 3–32 位字母、数字、点、下划线或连字符。")
 
-    if first_run and fresh_setup:
+    if first_run:
         raw_password = input(f"登录密码 [{password_default}]: ")
         password = raw_password or password_default
     else:
@@ -429,7 +430,7 @@ def configure(first_run: bool = False) -> int:
     # Keep first-run state pending until the final URL and credentials have
     # actually been printed. If the terminal is interrupted, hdm can resume.
     values["HDM_WEB_SETUP_COMPLETE"] = "0" if first_run else "1"
-    values["HDM_WEB_SETUP_FRESH"] = "1" if first_run and fresh_setup else "0"
+    values["HDM_WEB_SETUP_FRESH"] = "0"
 
     try:
         write_auth(new_auth)

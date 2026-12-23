@@ -20,7 +20,8 @@ log=$(sed -n 's/^错误日志：//p' "$TMP/output")
 grep -q -- '--local 指定后当前目录必须包含完整源码。' "$log"
 grep -q 'exec 4<>/dev/tty' "$ROOT/install.sh"
 grep -q 'console-admin.py --first-run' "$ROOT/install.sh"
-grep -q 'console-admin.py.*--first-run' "$ROOT/hdm.sh"
+! grep -q 'console-admin.py.*--first-run' "$ROOT/hdm.sh"
+grep -Fq "  '') hdm_simple_menu" "$ROOT/hdm.sh"
 ! grep -q 'getpass' "$ROOT/web/console-admin.py"
 rm -f -- "$log"
 echo 'PASS streamed bootstrap path and quiet progress output'

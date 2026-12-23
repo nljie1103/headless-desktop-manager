@@ -68,7 +68,7 @@ class ApiContractTests(unittest.TestCase):
         self.token_path = Path(self.tmp.name) / "web-token"
         self.auth_path = Path(self.tmp.name) / "web-auth.json"
         self.auth_username = "admin"
-        self.auth_password = "a-long-test-password"
+        self.auth_password = "123456"
         salt = b"t" * 16
         password_hash = hashlib.scrypt(
             self.auth_password.encode(), salt=salt, n=1 << 14, r=8, p=1, dklen=32

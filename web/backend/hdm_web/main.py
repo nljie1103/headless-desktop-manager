@@ -86,7 +86,7 @@ app.add_middleware(
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: StrictStr = Field(min_length=3, max_length=32)
-    password: StrictStr = Field(min_length=1, max_length=1024)
+    password: StrictStr = Field(min_length=1)
 
 
 class DesktopResolutionRequest(BaseModel):

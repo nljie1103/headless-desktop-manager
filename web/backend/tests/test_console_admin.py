@@ -67,11 +67,19 @@ class ConsoleAdminTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "IPv4 地址或域名"):
             console_admin.normalize_advertise_host("https://hdm.example.com/path")
 
-    def test_password_policy_and_username_validation(self):
+    def test_password_has_no_minimum_length_and_username_is_still_validated(self):
         with self.assertRaisesRegex(ValueError, "用户名"):
-            console_admin.make_auth("bad username", "a-strong-console-password")
-        with self.assertRaisesRegex(ValueError, "密码长度"):
-            console_admin.make_auth("admin", "short")
+            console_admin.make_auth("bad username", "123456")
+        with self.assertRaisesRegex(ValueError, "密码不能为空"):
+            console_admin.make_auth("admin", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "auth.json"
+            for password in ("1", "123456", "short"):
+                record = console_admin.make_auth("admin", password)
+                self.assertEqual(record["username"], "admin")
+                path.write_text(json.dumps(record), encoding="utf-8")
+                path.chmod(0o600)
+                self.assertTrue(verify_password("admin", password, path))
 
     def test_env_reader_accepts_only_simple_trusted_assignments(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -221,7 +229,7 @@ class ConsoleAdminTests(unittest.TestCase):
                 patch.object(console_admin, "write_env"),
                 patch.object(console_admin, "restart_service"),
                 patch.object(console_admin, "service_healthy", return_value=True),
-                patch("builtins.input", side_effect=["1", "", "", "testpath123", "new-admin", "a-new-strong-password"]),
+                patch("builtins.input", side_effect=["1", "", "", "testpath123", "new-admin", "123456"]),
                 patch.object(console_admin, "display_address", return_value=("198.51.100.10", True)),
             ):
                 self.assertEqual(console_admin.configure(), 0)
@@ -229,43 +237,6 @@ class ConsoleAdminTests(unittest.TestCase):
             self.assertEqual(record["username"], "new-admin")
             self.assertEqual(record["kdf"], "scrypt")
             self.assertNotEqual(record["password_hash"], "11" * 32)
-
-    def test_configure_rejects_short_visible_password_before_writing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            env_file = root / "web-console.env"
-            auth_file = root / "web-auth.json"
-            service_unit = root / "hdm-web.service"
-            env_file.write_text("HDM_WEB_PORT=8765\n")
-            env_file.chmod(0o600)
-            auth_file.write_text('{"schema":1}')
-            auth_file.chmod(0o600)
-            service_unit.write_text("[Service]\n")
-            service_unit.chmod(0o644)
-            with (
-                patch.object(console_admin, "ENV_FILE", env_file),
-                patch.object(console_admin, "AUTH_FILE", auth_file),
-                patch.object(console_admin, "SERVICE_UNIT", service_unit),
-                patch.object(console_admin, "ensure_root"),
-                patch.object(console_admin, "service_is_active", return_value=True),
-                patch.object(console_admin, "read_env", return_value={
-                    "HDM_WEB_PORT": "8765", "HDM_WEB_HOST": "127.0.0.1",
-                    "HDM_WEB_BASE_PATH": "/oldpath123", "HDM_WEB_SETUP_COMPLETE": "1",
-                    "HDM_WEB_SETUP_FRESH": "0",
-                }),
-                patch.object(console_admin, "auth_data", return_value={
-                    "username": "admin", "schema": 1, "kdf": "scrypt",
-                    "n": 1 << 14, "r": 8, "p": 1,
-                    "salt": "00" * 16, "password_hash": "11" * 32,
-                }),
-                patch.object(console_admin, "write_auth") as save_auth,
-                patch.object(console_admin, "write_env") as save_env,
-                patch("builtins.input", side_effect=["1", "", "", "testpath123", "", "short"]),
-            ):
-                with self.assertRaisesRegex(ValueError, "密码长度"):
-                    console_admin.configure()
-            save_auth.assert_not_called()
-            save_env.assert_not_called()
 
     def test_first_run_generates_visible_random_credentials_and_public_url(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,7 +247,7 @@ class ConsoleAdminTests(unittest.TestCase):
             env_file.write_text(
                 "HDM_WEB_PORT=8765\nHDM_WEB_HOST=127.0.0.1\n"
                 "HDM_WEB_BASE_PATH=/firstpath123\nHDM_WEB_SETUP_COMPLETE=0\n"
-                "HDM_WEB_SETUP_FRESH=1\n"
+                "HDM_WEB_SETUP_FRESH=0\n"
             )
             env_file.chmod(0o600)
             auth_file.write_text('{"schema":1}')
@@ -302,7 +273,7 @@ class ConsoleAdminTests(unittest.TestCase):
                 patch.object(console_admin, "read_env", return_value={
                     "HDM_WEB_PORT": "8765", "HDM_WEB_HOST": "127.0.0.1",
                     "HDM_WEB_BASE_PATH": "/firstpath123", "HDM_WEB_SETUP_COMPLETE": "0",
-                    "HDM_WEB_SETUP_FRESH": "1",
+                    "HDM_WEB_SETUP_FRESH": "0",
                 }),
                 patch.object(console_admin, "auth_data", return_value={
                     "username": "admin", "schema": 1, "kdf": "scrypt",
