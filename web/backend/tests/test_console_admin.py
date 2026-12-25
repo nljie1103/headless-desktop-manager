@@ -22,6 +22,23 @@ SPEC.loader.exec_module(console_admin)
 
 
 class ConsoleAdminTests(unittest.TestCase):
+    def test_encrypted_password_display(self):
+        auth=console_admin.make_auth("admin","test-only")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(console_admin,"AUTH_FILE",Path(tmp)/"auth"), \
+                patch.object(console_admin,"ensure_root"),patch.object(console_admin,"interactive_root",return_value=True), \
+                patch.object(console_admin,"credential",side_effect=lambda op,data: b"encrypted" if op=="encrypt" else b"test-only"), \
+                patch.object(console_admin.os,"fchown"),patch.object(console_admin.os,"chown"):
+            self.assertTrue(console_admin.save_display_password("test-only"))
+            path=Path(tmp)/"web-password.cred"
+            self.assertEqual(path.read_bytes(),b"encrypted")
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            from types import SimpleNamespace
+            with patch.object(Path,"lstat",return_value=SimpleNamespace(st_uid=0,st_mode=0o100600,st_size=9)):
+                self.assertEqual(console_admin.display_password(auth),"test-only")
+                self.assertIsNone(console_admin.display_password(console_admin.make_auth("admin","changed")))
+                with patch.object(console_admin,"interactive_root",return_value=False):
+                    self.assertIsNone(console_admin.display_password(auth))
+
     def test_overview_exit_is_read_only(self):
         out=io.StringIO()
         with patch.object(console_admin,"ensure_root"), patch.object(console_admin,"read_env",return_value={

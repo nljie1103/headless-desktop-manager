@@ -100,6 +100,7 @@ if grep -Fq 'Fixed, explicitly selected desktop profiles' /usr/local/sbin/hdm_de
 fi
 rm -f -- "$desktop_unit" "$desktop_setup" "$desktop_launcher"
 systemctl daemon-reload
+rm -f -- /etc/hdm/web-password.cred
 # All checks passed. Stop the managed service before removing its unit.
 if ((have_unit)); then
   systemctl disable --now hdm-web.service

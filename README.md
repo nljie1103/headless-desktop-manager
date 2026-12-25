@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.12-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.13-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -117,7 +117,7 @@ Ubuntu 26 GNOME 只提供 Wayland 会话，不要通过 `WaylandEnable=false` �
 
 在支持的 Debian/Ubuntu systemd 主机上，HDM 安装时会自动部署独立的 hdm-web 服务；非 systemd 容器继续使用 CLI/手动开发模式。
 Web 控制台提供用户名/密码登录、系统状态、诊断、软件清单、实时资源监控、桌面环境检测和浏览器远程桌面。
-首次安装在进度条结束后配置公网/内网访问、端口（默认 8765）、访问地址、随机访问路径、用户名和密码；终端第 3 项先展示地址、用户名和服务状态，可单独重置密码或修复目录权限并重启。密码仅保存哈希，无法回显旧密码。支持直接公网 HTTP 和 HTTPS 反向代理，公网 HTTP 不提供 TLS 加密。
+首次安装在进度条结束后配置公网/内网访问、端口（默认 8765）、访问地址、随机访问路径、用户名和密码；终端第 3 项先展示地址、用户名和服务状态，可单独重置密码或修复目录权限并重启。root 交互终端直接显示密码。新设密码通过 systemd-creds 使用本机密钥加密保存副本，认证仍使用哈希。旧用户可选 4 验证现有密码或选 2 重置。避免共享终端或录屏。支持直接公网 HTTP 和 HTTPS 反向代理，公网 HTTP 不提供 TLS 加密。
 一般桌面安装/切换/卸载和任意系统命令不会通过 Web 暴露。
 架构和部署方式见
 [Web Console 架构说明](docs/web-console-architecture.md)。

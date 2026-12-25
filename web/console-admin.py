@@ -347,6 +347,54 @@ def repair_directory():
     os.chmod(directory,0o710)
 
 
+def interactive_root():
+    return os.geteuid()==0 and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def matches(auth, password):
+    digest=hashlib.scrypt(password.encode(),salt=bytes.fromhex(auth["salt"]),
+                          n=SCRYPT_N,r=SCRYPT_R,p=SCRYPT_P,dklen=32)
+    return secrets.compare_digest(digest.hex(),auth["password_hash"])
+
+
+def credential(action, data):
+    args=["/usr/bin/systemd-creds","--name=hdm-console"]
+    if action=="encrypt":
+        args.append("--with-key=host")
+    return subprocess.run([*args,action,"-","-"],input=data,capture_output=True,
+                          check=True,timeout=10).stdout
+
+
+def save_display_password(password):
+    ensure_root()
+    path=AUTH_FILE.with_name("web-password.cred")
+    try:
+        encrypted=credential("encrypt",password.encode())
+        if not encrypted or credential("decrypt",encrypted)!=password.encode():
+            raise ValueError()
+        atomic_write(path,encrypted,0o600,0,0)
+        return True
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        print("无法保存加密副本，请检查 systemd-creds 和主机密钥。")
+        return False
+
+
+def display_password(auth):
+    if not interactive_root():
+        return None
+    path=AUTH_FILE.with_name("web-password.cred")
+    try:
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid or stat.S_IMODE(info.st_mode)!=0o600 or info.st_size>1048576:
+            return None
+        password=credential("decrypt",path.read_bytes()).decode()
+        if matches(auth,password):
+            return password
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return None
+
+
 def overview():
     ensure_root()
     while True:
@@ -359,12 +407,23 @@ def overview():
         ok=service_is_active() and service_healthy(host,port,path,1)
         print(f"\nHDM控制台地址：http://{address}:{port}{path}/")
         print("用户名："+auth["username"])
-        print("密码：已设置（仅保存哈希，重置后显示一次）")
+        visible=display_password(auth)
+        print("密码："+(visible or ("尚无可用副本，选 4 验证现有密码或选 2 重置" if interactive_root() else "请在 root 交互终端查看")))
         print("服务状态："+("健康" if ok else "未通过健康检查"))
-        print("1. 更改配置\n2. 单独重置密码\n3. 修复目录权限并重启服务\n0. 退出")
+        print("1. 更改配置\n2. 单独重置密码\n3. 修复目录权限并重启服务")
+        if not visible and interactive_root():
+            print("4. 验证现有密码并启用直接显示（本机加密保存）")
+        print("0. 退出")
         action=input("请选择 > ").strip()
         if action in ("0","","q","Q"):
             return 0
+        if action=="4" and not visible and interactive_root():
+            password=input("现有登录密码：")
+            if matches(auth,password):
+                save_display_password(password)
+            else:
+                print("密码不正确，未保存。")
+            continue
         if action=="1":
             return configure()
         if action=="2" and input("生成随机密码并注销现有会话？[y/N] ").lower()=="y":
@@ -532,6 +591,8 @@ def configure(first_run: bool = False, reset_only: bool = False) -> int:
         diagnose()
         raise original_error
 
+    if password and interactive_root():
+        save_display_password(password)
     address, public_ip_detected = display_address(values)
     print("\nHDM Web 控制台安装成功。" if first_run else "\nHDM Web 控制台配置已更新并通过健康检查。")
     print(f"HDM控制台地址：http://{address}:{port}{access_path}/")
@@ -539,7 +600,7 @@ def configure(first_run: bool = False, reset_only: bool = False) -> int:
     if password:
         print(f"密码：{password}")
     else:
-        print("密码：保持现有密码（未修改）")
+        print("密码："+(display_password(new_auth) or "保持现有密码（未修改）"))
     if host == "0.0.0.0":
         print(f"监听地址：0.0.0.0:{port}（公网 IPv4）")
         if not public_ip_detected:
