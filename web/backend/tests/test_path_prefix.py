@@ -40,6 +40,19 @@ class PathPrefixTests(unittest.TestCase):
             with self.client.websocket_connect("/api/v1/desktop/ws"):
                 pass
 
+    def test_nested_novnc_module(self):
+        import tempfile
+        from pathlib import Path
+        from fastapi.staticfiles import StaticFiles
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root)/"core").mkdir()
+            (Path(root)/"core"/"rfb.js").write_text("export default true")
+            app=FastAPI()
+            app.mount("/novnc",StaticFiles(directory=root))
+            client=TestClient(AccessPathMiddleware(app,"/demo"))
+            self.assertEqual(client.get("/demo/novnc/core/rfb.js").status_code,200)
+            self.assertEqual(client.get("/novnc/core/rfb.js").status_code,404)
+
     def test_invalid_prefix_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "1–64"):
             AccessPathMiddleware(FastAPI(), "/one/two")

@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import DesktopChoice from './DesktopChoice.vue'
 import TaskHistory from './TaskHistory.vue'
 import PackageCatalog from './PackageCatalog.vue'
 import RustDeskService from './RustDeskService.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { chooseDesktopResolution, normalizeDesktopPixelRatio, shouldRestoreDesktopResolution } from './desktopSizing'
 
 type Json = Record<string, any>
@@ -106,7 +107,7 @@ let desktopAutoResizePendingSize: { width: number; height: number } | null = nul
 let desktopRestorePromise: Promise<void> | null = null
 let desktopRestorePending = false
 let desktopFitBeforeFullscreen: boolean | null = null
-const desktopClient = ref<any>(null)
+const desktopClient = shallowRef<any>(null)
 const desktopStatus = ref<Json | null>(null)
 const desktopConnecting = ref(false)
 const desktopConnected = ref(false)
@@ -315,6 +316,7 @@ onMounted(() => {
   void restoreSession()
 })
 onBeforeUnmount(() => {
+  stopSetupPolling()
   document.removeEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.removeEventListener('resize', handleDesktopWindowResize)
   window.removeEventListener('pagehide', handleDesktopPageHide)
@@ -415,6 +417,9 @@ function resetSession() {
   liveResources.value = null
   chain.value = null
   desktopInventory.value = null
+  stopSetupPolling()
+  desktopChoice.value={}
+  setupError.value=""
   desktopStatus.value = null
   updateInfo.value = null
   updateTask.value = null
@@ -598,23 +603,83 @@ function startDesktopStatsPolling() {
   void refreshDesktopStats()
   desktopStatsTimer = setInterval(() => { void refreshDesktopStats() }, 1000)
 }
-async function loadDesktopStatus() {
-  if (!connected.value) return
-  try {
-    desktopStatus.value = await api('/api/v1/desktop/status') as Json
-    await Promise.all([loadDesktopDisplay(), refreshDesktopStats()])
-  } catch (e) {
-    desktopError.value = e instanceof Error ? e.message : '读取桌面状态失败'
-  }
+const desktopChoice=ref<Json>({})
+const setupPending=ref(false)
+const setupError=ref('')
+let setupTimer: ReturnType<typeof setTimeout> | undefined
+let setupSerial=0
+function stopSetupPolling(){
+  setupSerial++
+  clearTimeout(setupTimer)
 }
+async function readChoice(autoConnect=false) {
+  stopSetupPolling()
+  const serial=setupSerial
+  try {
+    const result=await api('/api/v1/desktop/profile') as Json
+    if(serial!==setupSerial || !connected.value) return
+    desktopChoice.value=result
+    if (page.value==='desktop' && result.desktop && result.setup?.state!=='starting') {
+      desktopStatus.value=await api('/api/v1/desktop/status') as Json
+      if(serial!==setupSerial || !connected.value) return
+    }
+    if(!result.desktop && page.value==='desktop') {
+      selectPage('desktop-env')
+      return
+    }
+    if(result.setup?.state==='failed'){
+      const reasons:Json={locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
+      setupError.value=reasons[result.setup.stage] || '桌面准备失败，请检查系统服务日志。'
+    } else if(result.setup?.state==='starting'){
+      setupTimer=setTimeout(()=>void readChoice(true),2000)
+    } else if(autoConnect && result.ready && page.value==='desktop') {
+      void connectDesktop()
+    }
+  } catch(e) { if(serial===setupSerial) setupError.value=e instanceof Error?e.message:'无法读取桌面配置。' }
+}
+async function manageDesktop(operation:string,desktop=desktopChoice.value.desktop,protocol=desktopChoice.value.protocol){
+  if(setupPending.value) return
+  if(operation==='stop' && !confirm('停止将关闭托管桌面中的所有程序，未保存的数据会丢失。确认停止？')) return
+  if(operation==='start' && !confirm('确定为 '+desktop.toUpperCase()+' / '+protocol+' 安装缺少的系统软件包并开启独立网页桌面？已有系统登录桌面不会切换。')) return
+  setupPending.value=true
+  setupError.value=''
+  stopSetupPolling()
+  try {
+    await api('/api/v1/desktop/profile/'+operation,{method:'POST',body:JSON.stringify({desktop,protocol,confirm:true})})
+    if(!connected.value) return
+    if(operation==='select') selectPage('desktop')
+    else {
+      if(operation==='stop') disconnectDesktop()
+      await readChoice(operation==='start')
+    }
+  } catch(e){ setupError.value=e instanceof Error?e.message:'操作失败。' }
+  finally{ setupPending.value=false }
+}
+function openDesktop(){
+  if (!desktopChoice.value.desktop) {selectPage('desktop-env');return}
+  if(desktopChoice.value.ready || desktopChoice.value.desktop==='external') void connectDesktop()
+  else void manageDesktop('start')
+}
+const deskStarting=computed(()=>setupPending.value || desktopChoice.value.setup?.state==='starting')
+const deskLabel=computed(()=>deskStarting.value?'正在准备桌面…':desktopChoice.value.ready || desktopChoice.value.desktop==='external'?'连接桌面':'一键开启网页桌面')
+
+let desktopGeneration = 0
 async function connectDesktop() {
+  const generation = desktopGeneration
   if (!connected.value || desktopConnecting.value || desktopConnected.value) return
   desktopConnecting.value = true
   desktopError.value = ''
   desktopNeedsPassword.value = false
   desktopPassword.value = ''
   try {
-    const status = await api('/api/v1/desktop/status') as Json
+    let status = await api('/api/v1/desktop/status') as Json
+    for (let i=0; status.managed && status.novnc_available && !status.available && i<20; i++) {
+      await new Promise(resolve=>setTimeout(resolve,1500))
+      if (generation !== desktopGeneration) return
+      status = await api('/api/v1/desktop/status') as Json
+    }
+    if (generation !== desktopGeneration) return
+    if (status.configured === false) { disconnectDesktop(); selectPage("desktop-env"); return }
     desktopStatus.value = status
     if (!status.available) throw new Error(status.reason || '浏览器桌面当前不可用')
     const response = await fetch(appPath('/api/v1/desktop/session'), {
@@ -626,6 +691,7 @@ async function connectDesktop() {
     const session = await response.json()
     const novncModuleUrl: string = appPath('/novnc/core/rfb.js')
     const { default: RFB } = await import(/* @vite-ignore */ novncModuleUrl)
+    if (generation !== desktopGeneration) return
     if (!desktopScreen.value) throw new Error('桌面显示区域尚未准备好')
     const websocketUrl = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + appPath('/api/v1/desktop/ws')
     const client = new RFB(desktopScreen.value, websocketUrl, {
@@ -639,6 +705,7 @@ async function connectDesktop() {
     client.showDotCursor = true
     client.background = 'rgb(11, 17, 27)'
     client.addEventListener('connect', () => {
+      if (generation !== desktopGeneration) { client.disconnect(); return }
       if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
       desktopConnectTimer = undefined
       desktopConnected.value = true
@@ -651,6 +718,7 @@ async function connectDesktop() {
       client.focus()
     })
     client.addEventListener('disconnect', (event: any) => {
+      if (generation !== desktopGeneration) return
       if (desktopConnectTimer) clearTimeout(desktopConnectTimer)
       desktopConnectTimer = undefined
       desktopConnected.value = false
@@ -702,6 +770,7 @@ async function connectDesktop() {
   }
 }
 function disconnectDesktop() {
+  desktopGeneration++
   const client = desktopClient.value
   clearDesktopAutoResize()
   desktopResizeMode.value = 'scale'
@@ -1098,7 +1167,9 @@ function selectPage(id: Page) {
   if (matchMedia('(max-width: 720px)').matches && !sidebarCollapsed.value) toggleSidebar()
   if (id === 'diagnosis' && !diagnosis.value && connected.value) loadData()
   if (id === 'software' && !software.value && connected.value) void loadSoftware()
-  if (id === 'desktop') void loadDesktopStatus()
+  stopSetupPolling()
+  setupError.value=''
+  if (id==='desktop' || id==='desktop-env') void readChoice()
   if (id === 'desktop-env') void loadDesktopInventory()
   if (id === 'updates' && connected.value) { void loadUpdateInfo(); void refreshUpdateTask() }
   if (id === 'tasks' && connected.value) void loadTaskCenter()
@@ -1174,6 +1245,8 @@ function selectPage(id: Page) {
           <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor</p></div><el-button :loading="loading" @click="loadData()">重新诊断</el-button></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
 
           <template v-else-if="page === 'desktop-env'">
+            <div v-if="setupError" class="error-banner">{{ setupError }}</div>
+            <DesktopChoice :saved="desktopChoice" :pending="setupPending" @save="(desktop,protocol)=>manageDesktop('select',desktop,protocol)" @stop="manageDesktop('stop')" />
             <section class="panel full-panel">
               <div class="panel-heading">
                 <div><h3>桌面环境检测</h3><p>只读识别已安装的软件包和系统提供的会话入口，不会修改当前桌面。</p></div>
@@ -1208,9 +1281,9 @@ function selectPage(id: Page) {
                 </div>
               </div>
               <div v-if="desktopInventory" class="desktop-capability-note">
-                <b>当前阶段：只读检测</b>
+                <b>主机登录桌面检测</b>
                 <p>已安装软件包、可用会话入口、活动图形会话和登录管理器分别检测，不会将其中一种状态误判为另一种。</p>
-                <p>{{ desktopInventory.capabilities.reason }}</p>
+                <p>这里显示主机状态。上方选择只控制独立网页桌面。</p>
                 <div class="desktop-capability-actions">
                   <el-button @click="selectPage('software')">打开软件中心</el-button>
                 </div>
@@ -1221,14 +1294,19 @@ function selectPage(id: Page) {
           <template v-else-if="page === 'desktop'">
             <section class="panel full-panel desktop-control-panel">
               <div class="panel-heading">
-                <div><h3>浏览器远程桌面</h3><p>noVNC · TigerVNC · 同源认证代理</p></div>
+                <div><h3>浏览器远程桌面</h3><p>{{ desktopChoice.desktop?.toUpperCase() }} · {{ desktopChoice.protocol }} · 断开后保留会话</p></div>
                 <span class="desktop-state" :class="{ online: desktopConnected }"><i></i>{{ desktopConnected ? '桌面已连接' : desktopConnecting ? '正在连接' : '尚未连接' }}</span>
+              </div>
+              <div v-if="setupError" class="error-banner">{{ setupError }}</div>
+              <div class="desktop-capability-actions">
+                <el-button @click="selectPage('desktop-env')">更改桌面配置</el-button>
+                <el-button v-if="desktopChoice.ready" type="danger" plain @click="manageDesktop('stop')">停止网页桌面</el-button>
               </div>
               <div ref="desktopStage" class="desktop-stage">
                 <div class="desktop-toolbar">
                   <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 登录会话保护</span></div>
                   <div class="desktop-toolbar-actions">
-                    <el-button v-if="!desktopConnected" type="primary" :loading="desktopConnecting" :disabled="desktopStatus?.available === false" @click="connectDesktop">连接桌面</el-button>
+                    <el-button v-if="!desktopConnected" type="primary" :loading="desktopConnecting || deskStarting" :disabled="!desktopChoice.desktop" @click="openDesktop">{{ deskLabel }}</el-button>
                     <el-button v-else @click="desktopCtrlAltDel">Ctrl + Alt + Del</el-button>
                     <el-button :disabled="!desktopConnected || !remoteClipboardText" @click="copyRemoteClipboard">复制远程剪贴板</el-button>
                     <el-button :disabled="!desktopConnected" @click="sendLocalClipboard">发送本机剪贴板</el-button>
@@ -1243,9 +1321,9 @@ function selectPage(id: Page) {
                   <div ref="desktopScreen" class="desktop-screen" :class="{ 'desktop-screen-native': !desktopFit }">
                 <div v-if="!desktopConnected" class="desktop-placeholder">
                   <div class="desktop-placeholder-icon">▣</div>
-                  <b>{{ desktopConnecting ? '正在建立安全桌面连接…' : '准备连接 Linux 桌面' }}</b>
-                  <span>{{ desktopStatus?.available === false ? desktopStatus.reason : '连接后可使用鼠标、键盘、全屏，并通过按钮手动传输文本剪贴板。' }}</span>
-                  <el-button v-if="!desktopConnecting" type="primary" :disabled="desktopStatus?.available === false" @click="connectDesktop">开始远程控制</el-button>
+                  <b>{{ deskStarting ? '正在准备软件和图形会话，可离开页面后再回来。' : desktopConnecting ? '正在建立安全桌面连接…' : '准备连接 Linux 桌面' }}</b>
+                  <span>{{ desktopStatus?.managed && !desktopChoice.ready ? '首次开启会按所选组合安装所需组件。' : desktopStatus?.available === false ? desktopStatus.reason : '连接后可使用鼠标、键盘、全屏，并通过按钮手动传输文本剪贴板。' }}</span>
+                  <el-button v-if="!desktopConnecting" type="primary" :loading="deskStarting" :disabled="!desktopChoice.desktop" @click="openDesktop">{{ deskLabel }}</el-button>
                   </div>
                 </div>
               </div>
@@ -1312,7 +1390,7 @@ function selectPage(id: Page) {
                 <el-input v-model="desktopPassword" type="password" show-password placeholder="VNC 会话密码" />
                 <el-button type="primary" native-type="submit" :disabled="!desktopPassword">提交密码</el-button>
               </form>
-              <div class="desktop-security-note"><b>连接安全</b><span>VNC 仅允许本机回环连接；浏览器必须先通过 HDM 用户名和密码登录，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。剪贴板只在用户点击按钮并获得浏览器权限后传输文本，不会自动同步。</span></div>
+              <div class="desktop-security-note"><b>连接安全</b><span>托管桌面使用本机专用套接字，外部 VNC 仅允许本机回环连接；浏览器必须先通过 HDM 用户名和密码登录，再获取 30 秒有效、只能使用一次的会话票据。桌面 WebSocket 不接受匿名连接，也不向公网开放 VNC 原始端口。剪贴板只在用户点击按钮并获得浏览器权限后传输文本，不会自动同步。</span></div>
               <div class="desktop-detail-grid">
                 <div><small>noVNC 浏览器组件</small><b>{{ desktopStatus?.novnc_available ? '已安装' : '未安装' }}</b></div>
                 <div><small>本机 VNC 服务</small><b>{{ desktopStatus?.vnc_available ? '正在监听' : '未运行' }}</b></div>

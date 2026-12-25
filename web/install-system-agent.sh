@@ -63,6 +63,21 @@ if [[ -e /etc/sudoers.d/hdm-web-system || -L /etc/sudoers.d/hdm-web-system ]]; t
   visudo -cf /etc/sudoers.d/hdm-web-system
 fi
 visudo -c >/dev/null
+# Install the controller only. Neither packages nor a desktop session are selected here.
+if ! getent group hdm-desktop >/dev/null; then
+  groupadd --system hdm-desktop
+fi
+case "$(getent group hdm-desktop | cut -d: -f4)" in
+  ''|'hdm-web') ;;
+  *) echo "hdm-desktop 组已被其他用户占用。" >&2; exit 1 ;;
+esac
+if getent passwd | awk -F: -v gid="$(getent group hdm-desktop | cut -d: -f3)" '$4==gid && $1!="hdm-desktop" {found=1} END {exit !found}'; then
+  echo "hdm-desktop 组不是独立服务组。" >&2; exit 1
+fi
+usermod -a -G hdm-desktop hdm-web
+install -d -o root -g root -m 0755 /var/lib/hdm-desktop-control /usr/local/lib/hdm-web
+install -o root -g root -m 0755 web/desktop-session.sh web/install-desktop.sh /usr/local/lib/hdm-web/
+install -o root -g root -m 0644 web/backend/privileged/hdm_desktop_control.py /usr/local/sbin/
 install -o root -g root -m 0644 web/backend/privileged/hdm_task_io.py /usr/local/sbin/hdm_task_io.py
 install -o root -g root -m 0755 web/backend/privileged/hdm-web-system /usr/local/sbin/hdm-web-system
 install -o root -g root -m 0440 "$tmp" /etc/sudoers.d/hdm-web-system

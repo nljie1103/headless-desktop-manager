@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.8-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.9-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -43,6 +43,14 @@ sudo hdm
 | **系统维护** | 软件清单、资源监控、诊断、日志和安全在线更新 |
 
 底层保留**七节点依赖线轴**，依次为：显示输出 → 登录管理器 → 图形协议 → 桌面环境 → 图形会话 → RustDesk → 设备 ID。节点绿色表示对应的**本地条件**已满足，并不等于远程锁屏、重启后的控制已经验证。
+
+## 网页桌面
+
+首次进入「远程桌面」会跳转到「桌面环境」。分别选择桌面和协议，保存后点「一键开启网页桌面」。仅在确认后安装缺少的组件。托管会话通过 TigerVNC 独立虚拟屏幕提供，不更改主机的登录管理器。请通过 HTTPS 访问控制台。
+
+- GNOME、XFCE 可选 Xorg/X11 或嵌套 Wayland。GNOME 需支持对应模式的 Shell，XFCE Wayland 需 4.20+ 和 labwc。MATE 支持 X11。
+- 断开连接不退出桌面。更换组合前请保存工作并停止托管桌面。主机重启后需再次开启。
+- 已有 VNC 用户请选择「使用已有本机 VNC」。HDM 不会覆盖其配置或密码。
 
 ## 🔐 RustDesk 访问权限
 

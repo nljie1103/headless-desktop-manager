@@ -403,28 +403,104 @@ async def desktop_environment_inventory():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+DESKTOP_RUNTIME = Path("/run/hdm-desktop")
+
+
+CONTROL = Path("/var/lib/hdm-desktop-control")
+
+
+def profile():
+    try:
+        return json.loads((CONTROL / "profile.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def desktop_controller():
+    choice = profile()
+    if choice.get("protocol") in {"wayland", "xorg"}:
+        try:
+            display = (CONTROL / "display").read_text().strip()
+        except OSError as exc:
+            raise HTTPException(409, "请先开启网页桌面。") from exc
+        return DesktopDisplayController(display, "", str(DESKTOP_RUNTIME / "Xauthority"))
+    if choice.get("protocol") != "vnc":
+        raise HTTPException(409, "请先选择桌面环境与屏幕技术。")
+    return app.state.desktop_display
+
+
+class DesktopProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    desktop: Literal["gnome", "xfce", "mate", "external"]
+    protocol: Literal["xorg", "wayland", "vnc"]
+    confirm: StrictBool = False
+
+
+@app.get("/api/v1/desktop/profile", dependencies=[Depends(require_bearer)])
+async def desktop_profile():
+    choice = profile()
+    try:
+        result = json.loads((CONTROL / "result.json").read_text())
+    except (OSError, ValueError):
+        result = {}
+    if result.get("state") == "starting" and time.time() - result.get("time",0) > 15:
+        actual = await system_call(system_actions._call, ["desktop","status"])
+        if not actual.get("busy"):
+            result = {"state":"ready"} if managed_ready() else {"state":"failed","stage":"service"}
+    return {**choice, "ready": bool(choice) and choice.get("protocol") != "vnc" and managed_ready(), "setup": result}
+
+
+@app.post("/api/v1/desktop/profile/{operation}", dependencies=[Depends(require_bearer)])
+async def desktop_operation(operation: Literal["select","start","stop"], request: DesktopProfileRequest):
+    if operation != "select" and not request.confirm:
+        raise HTTPException(422, "请先确认桌面操作。")
+    args = ["desktop", operation]
+    if operation != "stop":
+        args.extend([request.desktop, request.protocol])
+    return await system_call(system_actions._call, args, 35)
+
+
+def managed_ready():
+    # Opening test connections without an RFB handshake can blacklist the proxy.
+    socket = DESKTOP_RUNTIME / "rfb.sock"
+    try:
+        return ((DESKTOP_RUNTIME / "ready").is_file() and socket.is_socket()
+                and not socket.is_symlink() and not socket.stat().st_mode & 0o007
+                and os.access(socket, os.W_OK))
+    except OSError:
+        return False
+
+
 @app.get("/api/v1/desktop/status", dependencies=[Depends(require_bearer)])
 async def desktop_status():
     settings = app.state.settings
     assets_ready = (settings.novnc_dir / "core" / "rfb.js").is_file()
-    listener_is_private = vnc_listener_is_loopback(settings.desktop_vnc_port)
-    vnc_ready = listener_is_private and await can_connect_vnc(
-        settings.desktop_vnc_host, settings.desktop_vnc_port
-    )
+    choice = profile()
+    managed = choice.get("protocol") in {"xorg","wayland"}
+    if choice.get("protocol") not in {"vnc","xorg","wayland"}:
+        return {"available":False, "configured":False, "reason":"请先选择桌面环境与屏幕技术。"}
+    if managed:
+        vnc_ready = managed_ready()
+    else:
+        listener_is_private = vnc_listener_is_loopback(settings.desktop_vnc_port)
+        vnc_ready = listener_is_private and await can_connect_vnc(
+            settings.desktop_vnc_host, settings.desktop_vnc_port
+        )
     return {
         "available": assets_ready and vnc_ready,
         "novnc_available": assets_ready,
         "vnc_available": vnc_ready,
-        "screen": "localhost",
+        "managed": managed, "configured": True,
+        "screen": choice["desktop"].upper() if managed else "localhost",
         "reason": None if assets_ready and vnc_ready else
-            "noVNC assets are missing" if not assets_ready else "VNC must be listening on loopback only",
+            "noVNC assets are missing" if not assets_ready else "正在等待 HDM 桌面服务就绪" if managed else "VNC must be listening on loopback only",
     }
 
 
 @app.get("/api/v1/desktop/display", dependencies=[Depends(require_bearer)])
 async def desktop_display_status():
     async with app.state.desktop_display_lock:
-        return await asyncio.to_thread(app.state.desktop_display.status)
+        return await asyncio.to_thread(desktop_controller().status)
 
 
 @app.post("/api/v1/desktop/display", dependencies=[Depends(require_bearer)])
@@ -432,7 +508,7 @@ async def set_desktop_resolution(request: DesktopResolutionRequest):
     async with app.state.desktop_display_lock:
         try:
             return await asyncio.to_thread(
-                app.state.desktop_display.set_resolution,
+                desktop_controller().set_resolution,
                 request.resolution,
                 request.expected_current,
             )
@@ -500,7 +576,16 @@ async def desktop_websocket(websocket: WebSocket):
         return
 
     settings = app.state.settings
-    if not vnc_listener_is_loopback(settings.desktop_vnc_port):
+    choice = profile()
+    if choice.get("protocol") not in {"vnc","xorg","wayland"}:
+        await websocket.close(code=4403)
+        return
+    managed = choice.get("protocol") in {"xorg","wayland"}
+    if managed:
+        if not managed_ready():
+            await websocket.close(code=1013)
+            return
+    elif not vnc_listener_is_loopback(settings.desktop_vnc_port):
         await websocket.close(code=4403)
         return
 
@@ -514,6 +599,8 @@ async def desktop_websocket(websocket: WebSocket):
     try:
         await websocket.accept(subprotocol="binary")
         reader, writer = await asyncio.wait_for(
+            asyncio.open_unix_connection(DESKTOP_RUNTIME / "rfb.sock")
+            if managed else
             asyncio.open_connection(settings.desktop_vnc_host, settings.desktop_vnc_port),
             timeout=3,
         )

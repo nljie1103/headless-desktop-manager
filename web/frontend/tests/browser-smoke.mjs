@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 let authenticated = false
+let profileChoice = {}
 let overviewUnavailable = false
 let packageTaskStatus = {status:'idle',message:'尚无软件包任务',log_tail:''}
 let installedPackages = [{name:'curl',version:'8.5.0'},{name:'firefox',version:'130.0'}]
@@ -24,6 +25,15 @@ const fixture = createServer(async (req,res) => {
   if (path === '/api/v1/auth/session') return authenticated ? json(200,{authenticated:true,username:'test-user'}) : json(401,{})
   if (path === '/api/v1/auth/logout') { authenticated = false; return json(200,{authenticated:false}) }
   if (path === '/api/v1/system/software') return authenticated ? json(200,{schema:1,package_count:installedPackages.length,application_count:1,packages:installedPackages,applications:[{id:'firefox.desktop',name:'Firefox',description:'Web Browser'}]}) : json(401,{})
+  if (path === '/api/v1/desktop/profile') return json(200,profileChoice)
+  if (path === '/api/v1/desktop/profile/select') {
+    let body=''; for await(const chunk of req) body+=chunk
+    profileChoice=JSON.parse(body)
+    return json(200,profileChoice)
+  }
+  if (path === '/api/v1/system/desktop-environments') return json(200,{
+    environments:[],sessions:{Xorg:[],Wayland:[]},display_manager:{},active_graphical_sessions:{items:[]},capabilities:{}
+  })
   if (path === '/api/v1/tasks') return json(200,{items:[{...packageTaskStatus,started_at:packageTaskStatus.updated_at-3}]})
   if (path === '/api/v1/software/search') return json(200,{items:[{name:'htop',version:'3.2'}],total:1})
   if (path === '/api/v1/rustdesk') return json(200,{LoadState:'loaded',ActiveState:'active',MainPID:'9876'})
@@ -47,7 +57,7 @@ const fixture = createServer(async (req,res) => {
   if (path.startsWith('/api/')) {
     if (!authenticated) return json(401,{})
     if (overviewUnavailable && path.endsWith('/overview')) return json(503,{detail:'暂时无法读取主机'})
-    return json(200,{hdm_version:'5.6.8',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
+    return json(200,{hdm_version:'5.6.9',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
   }
   try {
     const file = path.startsWith('/assets/') ? join(dist,path.slice(1)) : join(dist,'index.html')
@@ -133,6 +143,17 @@ try {
 
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("远程访问")).click()')
   await waitFor('document.body.textContent.includes("9876")')
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("远程桌面")).click()')
+  await waitFor('document.querySelectorAll(".choice select").length===2')
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".choice select"),s=>s.value)'),['',''])
+  assert.equal(await evaluate('document.querySelector(".choice button").disabled'),true)
+  await evaluate('Array.from(document.querySelectorAll(".choice select")).forEach((s,i)=>{s.value=i?"wayland":"gnome";s.dispatchEvent(new Event("change",{bubbles:true}))})')
+  await waitFor('!document.querySelector(".choice button").disabled')
+  await click('.choice button')
+  await waitFor('document.querySelector(".desktop-toolbar-actions button:not([disabled])")?.textContent.includes("一键开启")')
+  assert.equal(profileChoice.desktop,'gnome')
+  assert.equal(profileChoice.protocol,'wayland')
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
   overviewUnavailable=true
   await click('.top-actions button[title="刷新状态"]')

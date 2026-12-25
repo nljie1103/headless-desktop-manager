@@ -64,6 +64,10 @@ class FakeDisplayController:
 
 class ApiContractTests(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        chosen = patch("hdm_web.main.profile",return_value={"desktop":"external","protocol":"vnc"})
+        chosen.start()
+        self.addCleanup(chosen.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.token_path = Path(self.tmp.name) / "web-token"
         self.auth_path = Path(self.tmp.name) / "web-auth.json"
@@ -285,6 +289,14 @@ class ApiContractTests(unittest.TestCase):
         self.assertTrue(response.json()["environments"][0]["installed"])
         self.assertEqual(response.json()["sessions"]["Xorg"][0]["id"], "gnome-xorg")
         self.assertFalse(response.json()["capabilities"]["switch"])
+
+    def test_unconfigured_desktop_blocks_ticket_and_start(self):
+        with patch("hdm_web.main.profile",return_value={}):
+            self.assertFalse(self.client.get("/api/v1/desktop/status",headers=self.headers).json()["configured"])
+            self.assertEqual(self.client.post("/api/v1/desktop/session",headers=self.headers).status_code,503)
+        path="/api/v1/desktop/profile/start"
+        self.assertEqual(self.client.post(path,headers=self.headers,json={"desktop":"xfce","protocol":"xorg"}).status_code,422)
+        self.assertEqual(self.client.post(path,headers=self.headers,json={"desktop":"xfce","protocol":"unknown","confirm":True}).status_code,422)
 
     def test_desktop_status_requires_bearer_and_checks_loopback_vnc(self):
         self.assertEqual(self.client.get("/api/v1/desktop/status").status_code, 401)

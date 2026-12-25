@@ -72,6 +72,21 @@ if [[ -e $START || -L $START ]]; then
   }
 fi
 
+desktop_unit=/etc/systemd/system/hdm-desktop.service
+desktop_setup=/usr/local/lib/hdm-web/install-desktop.sh
+desktop_launcher=/usr/local/lib/hdm-web/desktop-session.sh
+for managed in "$desktop_unit" "$desktop_setup" "$desktop_launcher"; do
+  if [[ -e $managed || -L $managed ]]; then
+    [[ -f $managed && ! -L $managed && $(stat -c %u "$managed") == 0 ]] && grep -Fxq '# HDM private desktop session' "$managed" || exit 1
+  fi
+done
+if systemctl is-active --quiet hdm-desktop-setup.service; then echo "请等待桌面安装完成。" >&2; exit 1; fi
+if [[ -f $desktop_unit ]]; then systemctl stop hdm-desktop.service; fi
+if grep -Fq 'Fixed, explicitly selected desktop profiles' /usr/local/sbin/hdm_desktop_control.py 2>/dev/null; then
+  rm -f -- /usr/local/sbin/hdm_desktop_control.py
+fi
+rm -f -- "$desktop_unit" "$desktop_setup" "$desktop_launcher"
+systemctl daemon-reload
 # All checks passed. Stop the managed service before removing its unit.
 if ((have_unit)); then
   systemctl disable --now hdm-web.service

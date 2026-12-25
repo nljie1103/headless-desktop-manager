@@ -70,7 +70,7 @@ Keep the configured access path in the external URL and forward that same path t
         }
     }
 
-The reverse proxy must preserve the same public origin and configured path for the UI, API and WebSocket endpoint. VNC itself remains loopback-only and is never exposed directly.
+The reverse proxy must preserve the same public origin and configured path for the UI, API and WebSocket endpoint. VNC stays local and is never exposed directly.
 
 ## Current scope
 
@@ -79,7 +79,7 @@ The reverse proxy must preserve the same public origin and configured path for t
 - Debian/Ubuntu package install/remove with apt-get --print-uris preview, explicit confirmation and plan-fingerprint matching, protected base/desktop/remote-access packages, persistent systemd task execution and bounded logs.
 - Task Center for software-package operations and HDM online-update status/logs.
 - Separate desktop-environment inventory for GNOME, KDE Plasma, XFCE, MATE, Xorg and Wayland session evidence.
-- Browser remote desktop through same-origin noVNC assets and a loopback-only VNC TCP target.
+- Browser remote desktop through same-origin noVNC assets and a private Unix socket or explicitly selected loopback VNC target.
 - Short-lived, one-use WebSocket tickets, Origin checks and a single interactive connection lock.
 - Full-screen, fit/native scaling, resolution selection, optional browser-viewport synchronization, image quality/compression, text-only clipboard transfer and PNG screenshots.
 - Fixed Kbps stream-shaping presets and live transmit/receive counters.
@@ -110,7 +110,7 @@ For local repository development, web/backend/dev/hdm wraps the repository's cur
 ## Desktop display configuration
 
 - Install noVNC assets with the operating-system package manager (Debian/Ubuntu: apt install novnc x11-xserver-utils).
-- Keep an existing TigerVNC/X11 VNC listener bound only to 127.0.0.1 or ::1.
+- For external VNC only, keep the listener on loopback. Managed desktops use a private Unix socket after explicit profile selection and start.
 - HDM_WEB_VNC_HOST defaults to 127.0.0.1 and accepts only literal loopback IP addresses.
 - HDM_WEB_VNC_PORT defaults to 5901.
 - HDM_WEB_NOVNC_DIR defaults to /usr/share/novnc.

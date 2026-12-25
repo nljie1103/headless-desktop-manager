@@ -39,7 +39,8 @@ class AccessPathMiddleware:
             return
 
         inner_scope = dict(scope)
-        inner_scope["root_path"] = self.prefix
+        # The prefix is already stripped. Nested StaticFiles mounts must see only their own root.
+        inner_scope["root_path"] = ""
         inner_scope["path"] = path[len(self.prefix):] or "/"
         raw_path = scope.get("raw_path")
         if raw_path is not None:

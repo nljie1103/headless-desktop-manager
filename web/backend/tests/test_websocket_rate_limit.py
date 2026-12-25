@@ -64,7 +64,7 @@ class DesktopWebSocketRateLimitTests(unittest.TestCase):
 
             started = time.monotonic()
             received = bytearray()
-            with patch("hdm_web.main.vnc_listener_is_loopback", return_value=True):
+            with patch("hdm_web.main.profile",return_value={"desktop":"external","protocol":"vnc"}), patch("hdm_web.main.vnc_listener_is_loopback", return_value=True):
                 with client.websocket_connect(
                     "/api/v1/desktop/ws",
                     headers={"origin": "http://testserver"},
