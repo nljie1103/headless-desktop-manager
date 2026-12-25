@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """HDM host boot plan. Only fixed paths and installed managers. No live restart."""
 import json
+import configparser
+import io
 import os
 import stat
 import pwd
@@ -13,6 +15,9 @@ from pathlib import Path
 ROOT = Path("/var/lib/hdm-desktop-control")
 BACKUP = ROOT/"boot-backup.json"
 FILES = {
+    "gdm": Path("/etc/gdm3/custom.conf") if Path("/etc/gdm3/custom.conf").exists() else Path("/etc/gdm3/daemon.conf"),
+    "account": Path("/var/lib/AccountsService/users/hdm-seat"),
+    "sddm": Path("/etc/sddm.conf.d/90-hdm.conf"),
     "auto": Path("/etc/lightdm/lightdm.conf.d/90-hdm-autologin.conf"),
     "target": Path("/etc/systemd/system/default.target"),
     "manager": Path("/etc/X11/default-display-manager"),
@@ -90,11 +95,16 @@ def dedicated_user():
     require(policy.returncode==1 and "not allowed to run sudo" in policy.stdout+policy.stderr,"account")
 
 
-def auto_config(desktop):
+def session_name(desktop):
     sessions={"xfce":("xfce",),"mate":("mate",),"gnome":("gnome-xorg","gnome","ubuntu-xorg"),
               "kde":("plasmax11","plasma")}
     session=next((s for s in sessions[desktop] if (Path("/usr/share/xsessions")/(s+".desktop")).is_file()),None)
     require(session,"desktop")
+    return session
+
+
+def auto_config(desktop):
+    session=session_name(desktop)
     require(Path("/etc/pam.d/lightdm-autologin").is_file(),"pam")
     for path in [Path("/etc/lightdm/lightdm.conf"),*Path("/etc/lightdm/lightdm.conf.d").glob("*.conf")]:
         if path.exists() and path!=FILES["auto"]:
@@ -104,16 +114,51 @@ def auto_config(desktop):
             f"autologin-session={session}\nuser-session={session}\n")
 
 
+def ini(text, section, values):
+    parser=configparser.ConfigParser(interpolation=None,strict=True)
+    parser.optionxform=str
+    try:
+        parser.read_string(text)
+    except configparser.Error as exc:
+        raise ValueError("custom") from exc
+    if not parser.has_section(section):
+        parser.add_section(section)
+    if section=="daemon" and "AutomaticLogin" in values:
+        require(parser.get(section,"AutomaticLogin",fallback="").strip() in ("","hdm-seat"),"custom")
+    parser[section].update(values)
+    buf=io.StringIO()
+    parser.write(buf,space_around_delimiters=False)
+    return buf.getvalue()
+
+
 def plan(profile):
     manager=profile["manager"]
     output=profile["output"]
     changes={}
-    if manager=="lightdm-auto":
-        require(profile["protocol"]=="xorg" and profile["access"]=="web-rustdesk","profile")
-        require(not os.path.lexists(FILES["auto"]),"custom")
-        changes["auto"]=auto_config(profile["desktop"])
+    unattended=manager.endswith("-auto")
+    manager=manager.removesuffix("-auto")
+    session=session_name(profile["desktop"])
+    if manager in MANAGERS:
         changes["target"]=str(Path("/lib/systemd/system/graphical.target").resolve(strict=True))
-        manager="lightdm"
+    if manager=="gdm3":
+        original=snapshot("gdm")
+        require(original is not None,"manager")
+        settings={"WaylandEnable":"false"}
+        if unattended:
+            settings.update(AutomaticLoginEnable="true",AutomaticLogin="hdm-seat",TimedLoginEnable="false")
+            changes["account"]=ini(snapshot("account") or "","User",{"XSession":session,"Session":session})
+        changes["gdm"]=ini(original,"daemon",settings)
+    if unattended:
+        require(profile["protocol"]=="xorg" and profile["access"] in ("web","web-rustdesk","rustdesk"),"profile")
+        if manager=="lightdm":
+            require(not os.path.lexists(FILES["auto"]),"custom")
+            changes["auto"]=auto_config(profile["desktop"])
+        if manager=="sddm":
+            require(not os.path.lexists(FILES["sddm"]),"custom")
+            for file in [Path("/etc/sddm.conf"),*Path("/etc/sddm.conf.d").glob("*.conf")]:
+                if file.is_file():
+                    require("[Autologin]" not in file.read_text(),"custom")
+            changes["sddm"]=f"[Autologin]\nUser=hdm-seat\nSession={session}.desktop\nRelogin=false\n"
     if manager=="none":
         changes["unit"]="/dev/null"
         changes["manager"]=None
@@ -145,22 +190,45 @@ def apply(operation,profile):
         record=json.loads(BACKUP.read_text())
         before=record["after"]
         after=record["before"]
+        # AccountsService adds its own keys on login. Restore only the two
+        # session keys we set, retaining any later unrelated preferences.
+        if "account" in before and snapshot("account")!=before["account"]:
+            live=snapshot("account")
+            if live is not None:
+                old,expected,current=[configparser.ConfigParser(interpolation=None) for _ in range(3)]
+                for parser,content in ((old,after["account"]),(expected,before["account"]),(current,live)):
+                    parser.optionxform=str
+                    parser.read_string(content or "")
+                for key in ("Session","XSession"):
+                    value=current.get("User",key,fallback=None)
+                    require(value in (None,expected.get("User",key)),"drift")
+                    if old.has_option("User",key):
+                        if not current.has_section("User"):
+                            current.add_section("User")
+                        current.set("User",key,old.get("User",key))
+                    elif current.has_section("User"):
+                        current.remove_option("User",key)
+                buf=io.StringIO()
+                current.write(buf,space_around_delimiters=False)
+                after["account"]=buf.getvalue()
+            before["account"]=live
         require(all(snapshot(k)==v for k,v in before.items()),"drift")
     else:
         require(operation=="prepare" and not BACKUP.exists(),"backup")
         after=plan(profile)
         before={k:snapshot(k) for k in after}
-        require(after!=before,"unchanged")
-        if "auto" in after:
+        if after==before:
+            return
+        if profile["manager"].endswith("-auto"):
             dedicated_user()
         replace(BACKUP,json.dumps({"before":before,"after":after}),private=True)
     try:
         for key,value in after.items():
-            replace(FILES[key],value,key in ("unit","target"))
+            replace(FILES[key],value,key in ("unit","target"),private=key=="account")
         subprocess.run(["/usr/bin/systemctl","daemon-reload"],timeout=12,check=True)
     except Exception:
         for key,value in before.items():
-            replace(FILES[key],value,key in ("unit","target"))
+            replace(FILES[key],value,key in ("unit","target"),private=key=="account")
         if operation=="prepare":
             BACKUP.unlink()
         raise

@@ -58,7 +58,7 @@ const fixture = createServer(async (req,res) => {
   if (path.startsWith('/api/')) {
     if (!authenticated) return json(401,{})
     if (overviewUnavailable && path.endsWith('/overview')) return json(503,{detail:'暂时无法读取主机'})
-    return json(200,{hdm_version:'5.6.13',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
+    return json(200,{hdm_version:'5.6.14',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
   }
   try {
     const file = path.startsWith('/assets/') ? join(dist,path.slice(1)) : join(dist,'index.html')
@@ -149,6 +149,12 @@ try {
   await waitFor('document.querySelectorAll(".choice select").length===5')
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".choice select"),s=>s.value)'),['','','','',''])
   assert.equal(await evaluate('document.querySelector(".choice button").disabled'),true)
+  await click('.choice input[value="system"]')
+  await waitFor('document.querySelector(".choice option[value=wayland]").disabled')
+  await evaluate('Array.from(document.querySelectorAll(".choice select")).forEach((s,i)=>{s.value=["gnome","xorg","gdm3","dummy","web"][i];s.dispatchEvent(new Event("change",{bubbles:true}))})')
+  await waitFor('!document.querySelector(".choice button").disabled')
+  assert.equal(await evaluate('document.querySelector(".choice input[type=checkbox]").disabled'),false)
+  await click('.choice input[type=checkbox]')
   await click('.choice input[value="virtual"]')
   await evaluate('Array.from(document.querySelectorAll(".choice select")).forEach((s,i)=>{s.value=["gnome","wayland","none","tigervnc","web"][i];s.dispatchEvent(new Event("change",{bubbles:true}))})')
   await waitFor('!document.querySelector(".choice button").disabled')

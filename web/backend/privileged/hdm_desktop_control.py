@@ -59,7 +59,7 @@ def control(args, io, error):
         if problems:
             raise error(" ".join(problems),422)
         if action in ("prepare","restore"):
-            if selected!=current or selected["mode"]!="system":
+            if selected!=current or selected["mode"]!="system" or selected["access"] in ("vnc","rdp"):
                 raise error("请重新确认系统桌面配置。",409)
             job=subprocess.run(["/usr/bin/systemd-run","--quiet","--wait","--pipe","--collect",
                 "--unit=hdm-host-plan.service","--","/usr/local/lib/hdm-web/hdm_host_plan.py",action],
@@ -70,6 +70,7 @@ def control(args, io, error):
                         "dummy":"请先安装 xserver-xorg-video-dummy。","drift":"启动文件已被其他程序修改，拒绝覆盖。","unchanged":"启动配置无需更改。",
                         "custom":"发现自定义配置，拒绝覆盖。"}.get(job.stdout.strip(),"请检查登录管理器、驱动、显示器和备份状态。")
                 raise error(reason,409)
+            (CONTROL/"result.json").unlink(missing_ok=True)
             return current
         if action=="select":
             if (CONTROL/"boot-backup.json").exists() and selected!=current:
@@ -77,12 +78,15 @@ def control(args, io, error):
             (CONTROL/"result.json").unlink(missing_ok=True)
             io.save(PROFILE,selected,0o644)
             return selected
-        if action!="start" or selected["access"]=="vnc" or selected!=current:
+        if action not in ("start","deploy") or selected["access"]=="vnc" or selected!=current:
             raise error("尚未选择或配置已变化，请重新确认。",409)
-        if selected["manager"]=="lightdm-auto" and not (CONTROL/"boot-backup.json").is_file():
+        deploy=action=="deploy"
+        if deploy and (selected["mode"]!="system" or selected["access"]=="rdp" or (CONTROL/"boot-backup.json").exists()):
+            raise error("只能部署尚未应用的系统桌面配置。",409)
+        if not deploy and selected["manager"].endswith("-auto") and not (CONTROL/"boot-backup.json").is_file():
             raise error("请先应用启动配置，再重启主机进入专用桌面。",409)
         display="-"
-        if selected["access"]=="web":
+        if selected["access"]=="web" and selected["mode"]=="virtual":
             display=next((f":{n}" for n in range(90,120) if not Path(f"/tmp/.X11-unix/X{n}").exists()
                           and not Path(f"/tmp/.X{n}-lock").exists()),None)
             if not display:
@@ -91,7 +95,7 @@ def control(args, io, error):
         try:
             subprocess.run(["/usr/bin/systemd-run","--quiet","--no-block","--collect","--unit="+SETUP,
                             "--property=Type=oneshot","--property=TimeoutStartSec=30min",
-                            "--",INSTALL,selected["access"],selected["output"],selected["protocol"],
+                            "--",INSTALL,"deploy" if deploy else selected["access"],selected["output"],selected["protocol"],
                             selected["desktop"],display],check=True,timeout=12)
         except (OSError,subprocess.SubprocessError):
             if not active(SETUP):

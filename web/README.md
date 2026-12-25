@@ -126,17 +126,11 @@ The production installer provisions two separate root-owned helpers. The updater
 
 The Vue 3 console uses a shadcn-inspired neutral theme with light/dark modes and a collapsible sidebar. Login is a standalone view with empty username/password defaults. The authenticated application is mounted only after session verification or successful login; appearance preferences alone are stored locally. Existing Element Plus widgets and the desktop transport are retained. Run the optional real Chromium UI regression after building: node tests/browser-smoke.mjs from web/frontend (Node 22 and Chromium required; set CHROMIUM_BIN to override the executable). The fixture is local and does not access a live host.
 
-## 双模式桌面与 RustDesk 同屏
+## 桌面与远程访问
 
-- 首次使用时自主选择独立虚拟桌面或系统桌面，分别设置桌面环境、图形协议、登录管理器、显示输出与远程访问方式。保存前提示不兼容的组合。
-- 系统同屏要求已登录且未锁定的单屏 X11 会话和正在运行的 RustDesk 服务。网页连接需在原桌面确认，无法核实同屏时拒绝共享。锁屏或切换会话会结束共享。
-- 独立网页桌面新增 Xvfb 输出和 Plasma 的 X11 会话。已有 VNC 和原生 RDP 需要预先配置，RDP 使用外部客户端。
-- 可单独确认将已安装的登录管理器和显示输出配置写入下次启动，并可恢复备份。保存选择和启动共享均不会自动重启主机。
+选择运行模式、桌面环境、图形协议、登录管理器、显示输出和访问方式。冲突项会显示原因，可清空相关选择再更换组合。
 
-## 无人值守系统桌面
-
-先安装 LightDM、所选 X11 桌面、显示驱动，配置 RustDesk 服务开机运行及无人值守访问和键鼠权限。无物理屏幕可安装 xserver-xorg-video-dummy 并选择 Xorg Dummy。请保留 SSH 恢复通道。
-
-在系统桌面选择 Xorg、LightDM 无人值守、网页 + RustDesk 同屏，保存后点击「开启无人值守」并确认。重启后 LightDM 自动登录 hdm-seat，登录网页点击开启同屏。仅当该用户的 RustDesk 捕获进程和网页使用同一活动 X11 单屏时允许免确认共享。锁屏或切换用户中止共享，未禁用系统锁屏。能访问物理或云控制台的人也能直接操作该桌面。
-
-结束共享后可关闭无人值守并重启。原有启动配置恢复，专用账户和文件保留。
+- 系统桌面可选仅网页、仅 RustDesk 或网页与 RustDesk 同屏。仅网页模式不检查或安装 RustDesk。选择同屏时要求同一用户、同一显示编号、一个活动 X11 屏幕，并需在 RustDesk 中允许键鼠控制。锁屏或切换用户会结束共享。
+- 例如选择 GNOME、Xorg、GDM3、Xorg Dummy、仅网页，保存后点击「一键安装并应用配置」。主机软件源需提供对应 X11 会话。软件包安装可能启动服务，启动设置需重启生效。备份用于恢复托管配置，不回退安装的软件包。
+- 无人值守为可选开关，支持 GDM3、LightDM 和 SDDM。启用后重启自动登录无 sudo 权限的 hdm-seat，网页免原桌面确认。能访问物理或云控制台的人可操作桌面。未启用时需登录并确认共享。请保留 SSH 恢复通道。结束共享并恢复启动配置后重启，专用账户及文件保留。
+- 独立网页桌面支持 TigerVNC 或 Xvfb，嵌套 Wayland 仅供 GNOME 和支持的 XFCE 版本。已有本机 VNC 需自行提供服务。原生 RDP 可按需安装 xrdp，可能创建独立会话。两种外部服务均不保证与系统桌面同屏。

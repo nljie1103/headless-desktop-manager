@@ -52,3 +52,12 @@ class DesktopControlTests(unittest.TestCase):
         self.call("select","external","vnc")
         with self.assertRaises(ValueError):
             self.call("start","external","vnc")
+
+    def test_system_web_uses_existing_display(self):
+        selection=["system","gnome","xorg","gdm3","dummy","web"]
+        with patch.object(controller.subprocess,"run") as run:
+            self.call("select",*selection)
+            run.assert_not_called()
+            for operation,expected in (("deploy","deploy"),("start","web")):
+                self.call(operation,*selection)
+                self.assertEqual(run.call_args.args[0][-5:],[expected,"dummy","xorg","gnome","-"])

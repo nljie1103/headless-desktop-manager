@@ -50,13 +50,15 @@ def seat(profile):
     name=pwd.getpwuid(uid).pw_name
     check(re.fullmatch("[a-z_][a-z0-9_-]*",name),"seat")
     manager=profile["manager"]
-    if manager=="lightdm-auto":
+    if manager.endswith("-auto"):
         check(name=="hdm-seat" and info.get("Seat")=="seat0" and
               (ROOT/"seat-uid").read_text()==str(uid),"account")
         record=json.loads((ROOT/"boot-backup.json").read_text())
-        check("auto" in record["after"] and record["after"]["auto"]==
-              Path("/etc/lightdm/lightdm.conf.d/90-hdm-autologin.conf").read_text(),"account")
-        manager="lightdm"
+        manager=manager.removesuffix("-auto")
+        key={"lightdm":"auto","gdm3":"gdm","sddm":"sddm"}[manager]
+        file={"auto":"/etc/lightdm/lightdm.conf.d/90-hdm-autologin.conf","sddm":"/etc/sddm.conf.d/90-hdm.conf",
+              "gdm":"/etc/gdm3/custom.conf" if Path("/etc/gdm3/custom.conf").exists() else "/etc/gdm3/daemon.conf"}[key]
+        check(key in record["after"] and record["after"][key]==Path(file).read_text(),"account")
     if manager!="keep":
         dm=run("/usr/bin/systemctl","show","--property=Id","--value","display-manager.service")
         dm=MANAGERS.get(dm.removesuffix(".service"),"unknown")
@@ -64,7 +66,8 @@ def seat(profile):
             check(run("/usr/bin/systemctl","show","--property=ActiveState","--value","display-manager.service")=="inactive","manager")
         else:
             check(dm==manager and run("/usr/bin/systemctl","is-active","display-manager.service")=="active","manager")
-    check(run("/usr/bin/systemctl","show","--property=ActiveState","--value","rustdesk.service")=="active","rustdesk")
+    if profile["access"]=="web-rustdesk":
+        check(run("/usr/bin/systemctl","show","--property=ActiveState","--value","rustdesk.service")=="active","rustdesk")
     return sid,name,uid,display.split(".")[0]
 
 
@@ -117,18 +120,18 @@ def check_output(output):
 
 
 def query_required(manager):
-    if manager!="lightdm-auto":
+    if not manager.endswith("-auto"):
         return "1"
     check(pwd.getpwuid(os.getuid()).pw_name=="hdm-seat","account")
     return "0"
 
 
-def export(display,desktop,output,manager):
+def export(display,desktop,output,manager,access):
     check(os.getuid()!=0 and os.getenv("DISPLAY","").split(".")[0]==display,"display")
     check(os.environ.get("XDG_SESSION_TYPE","x11")=="x11","protocol")
     names=os.environ.get("XDG_CURRENT_DESKTOP","").lower().split(":")
     check(set(names).intersection(DESKTOPS[desktop]),"environment")
-    rustdesk_display(display)
+    if access=="web-rustdesk": rustdesk_display(display)
     check_output(output)
     sock=BASE/"user/rfb.sock"
     process=subprocess.Popen(["/usr/bin/X0tigervnc","-display",display,"-localhost","-rfbport","-1",
@@ -136,7 +139,7 @@ def export(display,desktop,output,manager):
                               "-QueryConnect",query_required(manager),"-QueryConnectTimeout","30","-AlwaysShared","1","-AcceptKeyEvents","1","-AcceptPointerEvents","1"])
     try:
         while process.poll() is None:
-            rustdesk_display(display)
+            if access=="web-rustdesk": rustdesk_display(display)
             check_output(output)
             time.sleep(2)
         raise ValueError("capture")
@@ -147,7 +150,7 @@ def export(display,desktop,output,manager):
 
 def supervise():
     profile=json.loads((ROOT/"profile.json").read_text())
-    check(profile.get("mode")=="system" and profile["access"]=="web-rustdesk","profile")
+    check(profile.get("mode")=="system" and profile["access"] in ("web","web-rustdesk"),"profile")
     identity=seat(profile)
     sid,name,uid,display=identity
     import grp
@@ -159,7 +162,7 @@ def supervise():
     userctl=["/usr/bin/systemctl","--user",bus]
     try:
         run("/usr/bin/systemd-run","--user",bus,"--collect","--quiet","--unit="+USER_UNIT,
-            "--property=Type=exec","--",BINARY,"export",display,profile["desktop"],profile["output"],profile["manager"])
+            "--property=Type=exec","--",BINARY,"export",display,profile["desktop"],profile["output"],profile["manager"],profile["access"])
         for _ in range(60):
             if (directory/"rfb.sock").is_socket():
                 break
@@ -180,7 +183,7 @@ def supervise():
 
 if __name__=="__main__":
     signal.signal(signal.SIGTERM,lambda *_: sys.exit(0))
-    if sys.argv[1:2]==["export"] and len(sys.argv)==6:
+    if sys.argv[1:2]==["export"] and len(sys.argv)==7:
         export(*sys.argv[2:])
     elif len(sys.argv)==1 and os.getuid()==0:
         try:

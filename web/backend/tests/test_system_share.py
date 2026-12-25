@@ -22,10 +22,27 @@ class SystemTests(unittest.TestCase):
             for manager in ("keep","none","gdm3","lightdm","sddm"):
                 for output in ("keep","dummy","physical","vkms"):
                     self.assertFalse(issues(dict(SYSTEM,desktop=desktop,manager=manager,output=output)))
-        for change in [dict(protocol="wayland"),dict(output="xvfb"),dict(access="web"),
+        for change in [dict(protocol="wayland"),dict(output="xvfb"),dict(access="bad"),
                        dict(access="rdp"),dict(desktop="external"),dict(manager="bad")]:
             self.assertTrue(issues(dict(SYSTEM,**change)))
         self.assertFalse(issues(dict(SYSTEM,mode="virtual",manager="none",desktop="external",access="rdp")))
+
+    def test_web_only(self):
+        profile=dict(SYSTEM,desktop="gnome",manager="gdm3",output="dummy",access="web")
+        for manager in ("gdm3","lightdm","sddm","gdm3-auto","lightdm-auto","sddm-auto"):
+            for access in ("web","rustdesk","web-rustdesk"):
+                self.assertEqual(controller.policy.issues(dict(profile,manager=manager,access=access)),[])
+        with patch.object(bridge,"run",side_effect=["2 alice",INFO,"gdm.service","active"]) as run, patch.object(
+                bridge.pwd,"getpwuid",return_value=SimpleNamespace(pw_name="alice")):
+            self.assertEqual(bridge.seat(profile),("2","alice",1000,":1"))
+            self.assertNotIn("rustdesk",str(run.call_args_list))
+
+    def test_gdm_preserves_other_settings(self):
+        text=host.ini("[daemon]\nWaylandEnable=true\n[security]\nDisallowTCP=true\n","daemon",{"WaylandEnable":"false"})
+        self.assertIn("WaylandEnable=false",text)
+        self.assertIn("DisallowTCP=true",text)
+        with self.assertRaisesRegex(ValueError,"custom"):
+            host.ini("[daemon]\nAutomaticLogin=alice","daemon",{"AutomaticLogin":"hdm-seat"})
 
     def test_one_active_seat(self):
         with patch.object(bridge,"run",side_effect=["2 alice",INFO,"active"]), patch.object(

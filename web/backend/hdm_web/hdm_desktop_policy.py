@@ -4,9 +4,9 @@ VALUES = {
     "mode": ("virtual","system"),
     "desktop": ("xfce","gnome","mate","kde","external"),
     "protocol": ("xorg","wayland","vnc"),
-    "manager": ("none","keep","gdm3","lightdm","lightdm-auto","sddm"),
+    "manager": ("none","keep","gdm3","lightdm","lightdm-auto","gdm3-auto","sddm-auto","sddm"),
     "output": ("tigervnc","xvfb","keep","physical","dummy","vkms"),
-    "access": ("web","web-rustdesk","vnc","rdp"),
+    "access": ("web","web-rustdesk","rustdesk","vnc","rdp"),
 }
 
 
@@ -25,12 +25,14 @@ def issues(p):
     mode, desktop, protocol, manager, output, access = (p[k] for k in KEYS)
     errors=[]
     if mode=="system":
+        if access in ("vnc","rdp"):
+            if (desktop,manager,output,protocol)!=("external","keep","keep","vnc" if access=="vnc" else "xorg"):
+                errors.append("外部服务需要外部桌面、保留登录管理器和输出，VNC 沿用原协议，RDP 使用 X11。")
+            return errors
         if protocol!="xorg":
-            errors.append("系统同屏需要真实 X11 登录会话。Wayland 无法通过 Xwayland 证明整屏相同。")
+            errors.append("系统共享需要 X11，不能用 Xwayland 代替完整桌面。")
         if desktop=="external" or output not in ("keep","physical","dummy","vkms"):
-            errors.append("请选择主机已登录的桌面和当前显示输出，不能另建虚拟屏幕。")
-        if access!="web-rustdesk":
-            errors.append("系统模式必须同时使用网页与 RustDesk，不能使用会新建会话的访问方式。")
+            errors.append("系统桌面需要具体桌面和系统显示输出。")
     else:
         if manager!="none":
             errors.append("独立桌面不通过主机登录管理器启动，请选择不启用。")

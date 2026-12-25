@@ -435,9 +435,9 @@ def desktop_controller():
 class DesktopProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["virtual","system"]
-    manager: Literal["gdm3","lightdm","lightdm-auto","sddm","none","keep"]
+    manager: Literal["gdm3","lightdm","lightdm-auto","gdm3-auto","sddm-auto","sddm","none","keep"]
     output: Literal["physical","dummy","vkms","xvfb","tigervnc","keep"]
-    access: Literal["web","web-rustdesk","vnc","rdp"]
+    access: Literal["web","web-rustdesk","rustdesk","vnc","rdp"]
     desktop: Literal["gnome", "xfce", "mate", "kde", "external"]
     protocol: Literal["xorg", "wayland", "vnc"]
     confirm: StrictBool = False
@@ -450,9 +450,9 @@ def desktop_socket(choice):
     return SHARED/"user/rfb.sock" if choice.get("mode")=="system" else DESKTOP_RUNTIME/"rfb.sock"
 
 
-def rdp_active():
+def rdp_active(unit="xrdp.service"):
     try:
-        return subprocess.run(["/usr/bin/systemctl","is-active","--quiet","xrdp.service"],
+        return subprocess.run(["/usr/bin/systemctl","is-active","--quiet",unit],
                               timeout=4, check=False).returncode==0
     except (OSError,subprocess.TimeoutExpired):
         return False
@@ -478,10 +478,12 @@ async def desktop_profile():
     ready = bool(choice) and choice.get("protocol") != "vnc" and managed_ready(choice)
     if choice.get("access")=="rdp":
         ready = await asyncio.to_thread(rdp_active)
-    if result.get("state")=="starting" and ready:
+    if choice.get("access")=="rustdesk":
+        ready = await asyncio.to_thread(rdp_active,"rustdesk.service")
+    if result.get("state")=="starting" and ready and choice.get("access")!="rustdesk":
         result={"state":"ready"}
     identity={}
-    if ready and choice.get("mode")=="system":
+    if ready and choice.get("mode")=="system" and choice["access"] in ("web","web-rustdesk"):
         try:
             identity=json.loads((SHARED/"ready").read_text())
         except (OSError,ValueError):
@@ -490,7 +492,7 @@ async def desktop_profile():
 
 
 @app.post("/api/v1/desktop/profile/{operation}", dependencies=[Depends(require_bearer)])
-async def desktop_operation(operation: Literal["select","start","stop","prepare","restore"], request: DesktopProfileRequest):
+async def desktop_operation(operation: Literal["select","start","stop","prepare","restore","deploy"], request: DesktopProfileRequest):
     if operation != "select" and not request.confirm:
         raise HTTPException(422, "请先确认桌面操作。")
     args = ["desktop", operation]
@@ -506,7 +508,7 @@ async def desktop_operation(operation: Literal["select","start","stop","prepare"
 def managed_ready(choice=None):
     # Opening test connections without an RFB handshake can blacklist the proxy.
     choice = choice or profile()
-    if choice.get("access")=="rdp":
+    if choice.get("access") in ("rdp","rustdesk"):
         return False
     runtime = SHARED if choice.get("mode")=="system" else DESKTOP_RUNTIME
     socket = desktop_socket(choice)
@@ -524,6 +526,8 @@ async def desktop_status():
     assets_ready = (settings.novnc_dir / "core" / "rfb.js").is_file()
     choice = profile()
     managed = choice.get("protocol") in {"xorg","wayland"}
+    if choice.get("access")=="rustdesk":
+        return {"available":False,"configured":True,"reason":"请使用 RustDesk 客户端。"}
     if choice.get("access")=="rdp":
         return {"available":False,"configured":True,"reason":"请使用原生 RDP 客户端。"}
     if choice.get("protocol") not in {"vnc","xorg","wayland"}:
@@ -653,7 +657,7 @@ async def desktop_websocket(websocket: WebSocket):
             asyncio.open_connection(settings.desktop_vnc_host, settings.desktop_vnc_port),
             timeout=3,
         )
-        if choice.get("mode")=="system":
+        if managed and choice.get("mode")=="system":
             import socket as sockets
             import struct
             peer=writer.get_extra_info("socket")
@@ -691,7 +695,7 @@ async def desktop_websocket(websocket: WebSocket):
             asyncio.create_task(browser_to_vnc()),
             asyncio.create_task(vnc_to_browser()),
         ]
-        if choice.get("mode")=="system":
+        if managed and choice.get("mode")=="system":
             async def guard():
                 while managed_ready(choice) and profile()==choice:
                     if json.loads((SHARED/"ready").read_text())!=identity:

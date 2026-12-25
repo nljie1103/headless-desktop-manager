@@ -619,7 +619,7 @@ async function readChoice(autoConnect=false) {
     const result=await api('/api/v1/desktop/profile') as Json
     if(serial!==setupSerial || !connected.value) return
     desktopChoice.value=result
-    if (page.value==='desktop' && result.desktop && result.access!=='rdp' && result.setup?.state!=='starting') {
+    if (page.value==='desktop' && result.desktop && !['rdp','rustdesk'].includes(result.access) && result.setup?.state!=='starting') {
       desktopStatus.value=await api('/api/v1/desktop/status') as Json
       if(serial!==setupSerial || !connected.value) return
     }
@@ -628,11 +628,11 @@ async function readChoice(autoConnect=false) {
       return
     }
     if(result.setup?.state==='failed'){
-      const reasons:Json={account:'未进入已授权的 hdm-seat 专用桌面，请检查自动登录配置并重启。',seat:'需要一个已解锁的本地图形用户会话。',protocol:'系统共享需要 X11，会话协议不匹配。',manager:'当前登录管理器与所选项不符。',display:'无法核对活动显示编号。',capture:'无法核实同屏。请核对桌面、单屏输出和当前用户的 RustDesk 捕获进程。',rustdesk:'请先安装并启动 RustDesk 本机服务。',rdp:'请检查已安装的 xrdp 服务及配置。',locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
+      const reasons:Json={deployment:'无法应用启动配置，请检查部署日志。',desktop:'发行版缺少所选桌面的 X11 会话。',custom:'已有自定义登录或显示配置，未覆盖。',pam:'缺少自动登录支持。',physical:'未检测到物理显示器。',vkms:'当前内核没有 VKMS。',dummy:'缺少 Dummy 驱动。',account:'未进入已授权的 hdm-seat 专用桌面，请检查自动登录配置并重启。',seat:'需要一个已解锁的本地图形用户会话。',protocol:'系统共享需要 X11，会话协议不匹配。',manager:'当前登录管理器与所选项不符。',display:'无法核对活动显示编号。',capture:'无法核实桌面或单屏输出。同屏模式还需同一用户和显示编号的 RustDesk 捕获进程。',rustdesk:'请先安装并启动 RustDesk 本机服务。',rdp:'请检查已安装的 xrdp 服务及配置。',locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
       setupError.value=reasons[result.setup.stage] || '桌面准备失败，请检查系统服务日志。'
     } else if(result.setup?.state==='starting'){
       setupTimer=setTimeout(()=>void readChoice(true),2000)
-    } else if(autoConnect && result.access!=='rdp' && result.ready && page.value==='desktop') {
+    } else if(autoConnect && !['rdp','rustdesk'].includes(result.access) && result.ready && page.value==='desktop') {
       void connectDesktop()
     }
   } catch(e) { if(serial===setupSerial) setupError.value=e instanceof Error?e.message:'无法读取桌面配置。' }
@@ -641,13 +641,13 @@ async function manageDesktop(operation:string,choice:Json=desktopChoice.value){
   if(setupPending.value) return
   const {mode,desktop,protocol,manager,output,access}=choice
   const system=mode==='system'
-  const unattended=system && manager==='lightdm-auto'
-  if(operation==='prepare' && unattended && !confirm('开启无人值守？将创建无 sudo 权限的 hdm-seat，设为图形启动并通过 LightDM 开机自动登录，应用显示输出 '+output+'。物理或云控制台可直接操作桌面，已登录 HDM 的用户可免原桌面确认。请确保有 SSH 恢复通道。')) return
-  if(operation==='prepare' && !unattended && !confirm('下次启动将应用登录管理器 '+manager+' 和输出 '+output+'。none 会关闭图形登录，显示配置错误可能导致黑屏。请确保有 SSH 恢复通道。确认备份并写入？')) return
+  const unattended=system && manager?.endsWith('-auto')
+  if(operation==='deploy' && !confirm('安装 '+desktop+' / X11、'+manager+'、'+output+' 及 '+access+' 所需软件并应用启动配置。软件安装可能启动服务或中断会话。'+(manager==='none'?'将关闭系统图形登录服务。':'')+(access!=='web'?'将安装并启用 RustDesk 服务。':'')+(unattended?'将创建无 sudo 权限的 hdm-seat 并开机自动登录。主机控制台可直接操作桌面，网页免原桌面确认。':'')+'请保留 SSH 通道。不会自动重启，继续？')) return
   if(operation==='restore' && !confirm('恢复原登录管理器和显示输出配置，下次启动生效。继续？')) return
   if(operation==='stop' && !confirm(system?'仅停止网页共享，保留系统桌面与 RustDesk。确定继续？':'停止将关闭独立桌面中的所有程序。请先保存工作。确认停止？')) return
-  const prompt=unattended?'核验专用桌面和 RustDesk 后允许网页直接操作同一屏幕，继续？':system?'将检查本机登录会话和 RustDesk，按需安装屏幕共享组件。请在原桌面确认访问请求。继续？':
-    access==='rdp'?'启动已配置的 xrdp 服务？服务会按主机配置监听网络，HDM 不会修改防火墙。':
+  const prompt=access==='rdp'?'安装并启动 xrdp？服务会按主机配置监听网络，HDM 不会修改防火墙。':
+    access==='rustdesk'?'安装并启用 RustDesk 服务？请单独设置访问密码和控制权限。':
+    system?(access==='web'?'仅共享本机 X11 桌面。':'按需安装和启用 RustDesk，并核验同屏。')+(unattended?'核验专用账户后直接连接，继续？':'请在原桌面确认访问请求。继续？'):
     '确定安装 '+desktop.toUpperCase()+' / '+protocol+' / '+output+' 所需组件并开启独立网页桌面？'
   if(operation==='start' && !confirm(prompt)) return
   setupPending.value=true
@@ -675,7 +675,7 @@ function openDesktop(){
   else void manageDesktop('start')
 }
 const deskStarting=computed(()=>setupPending.value || desktopChoice.value.setup?.state==='starting')
-const deskLabel=computed(()=>deskStarting.value?'正在准备桌面…':desktopChoice.value.ready || desktopChoice.value.access==='vnc'?'连接桌面':desktopChoice.value.mode==='system'?'开启同屏共享':'一键开启网页桌面')
+const deskLabel=computed(()=>deskStarting.value?'正在准备桌面…':desktopChoice.value.ready || desktopChoice.value.access==='vnc'?'连接桌面':desktopChoice.value.mode==='system'?(desktopChoice.value.access==='web'?'开启网页共享':'开启同屏共享'):'一键开启网页桌面')
 
 let desktopGeneration = 0
 async function connectDesktop() {
@@ -1307,31 +1307,42 @@ function selectPage(id: Page) {
           </template>
 
           <template v-else-if="page === 'desktop'">
-            <section v-if="desktopChoice.access==='rdp'" class="panel full-panel">
-              <h3>原生 RDP</h3><p>使用主机已配置的 xrdp 登录桌面，不经过浏览器 VNC 代理。请在 RDP 客户端填写主机的实际地址和端口。</p>
+            <section v-if="desktopChoice.access==='rustdesk'" class="panel full-panel">
+              <h3>RustDesk 客户端访问</h3>
+              <p>{{ desktopChoice.ready?'RustDesk 服务运行中。':'服务尚未运行。' }}请配置 RustDesk 访问密码和键鼠权限，使用原生客户端连接。</p>
+              <p v-if="desktopChoice.setup?.state==='deployed'">部署完成，请重启使启动配置生效。</p>
+              <div v-if="setupError" class="error-banner">{{ setupError }}</div>
+              <el-button v-if="!desktopChoice.backup" :loading="deskStarting" @click="manageDesktop('deploy')">一键安装并应用配置</el-button>
+              <el-button v-else @click="manageDesktop('restore')">恢复启动配置</el-button>
+              <el-button v-if="!desktopChoice.ready" :disabled="deskStarting" @click="manageDesktop('start')">启动 RustDesk</el-button>
+              <el-button @click="selectPage('desktop-env')">更改配置</el-button>
+            </section>
+            <section v-else-if="desktopChoice.access==='rdp'" class="panel full-panel">
+              <h3>原生 RDP</h3><p>使用主机上的 xrdp 登录桌面，不经过浏览器 VNC 代理。请在 RDP 客户端填写主机的实际地址和端口。</p>
               <div v-if="setupError" class="error-banner">{{ setupError }}</div>
               <p v-if="desktopChoice.ready">xrdp 服务运行中。此状态不代表外部网络可达。</p>
-              <el-button v-else type="primary" :loading="deskStarting" @click="manageDesktop('start')">启动 xrdp 服务</el-button>
+              <el-button v-else type="primary" :loading="deskStarting" @click="manageDesktop('start')">安装并启动 xrdp 服务</el-button>
               <el-button @click="readChoice()">刷新状态</el-button>
               <el-button @click="selectPage('desktop-env')">更改配置</el-button>
             </section>
             <section v-else class="panel full-panel desktop-control-panel">
               <div class="panel-heading">
-                <div><h3>{{ desktopChoice.mode==='system'?'系统桌面 · RustDesk 同屏':'浏览器远程桌面' }}</h3><p>{{ desktopChoice.desktop?.toUpperCase() }} · {{ desktopChoice.protocol }} · 断开后保留会话</p></div>
+                <div><h3>{{ desktopChoice.access==='web-rustdesk'?'系统桌面 · RustDesk 同屏':'浏览器远程桌面' }}</h3><p>{{ desktopChoice.desktop?.toUpperCase() }} · {{ desktopChoice.protocol }} · 断开后保留会话</p></div>
                 <span class="desktop-state" :class="{ online: desktopConnected }"><i></i>{{ desktopConnected ? '桌面已连接' : desktopConnecting ? '正在连接' : '尚未连接' }}</span>
               </div>
               <div v-if="setupError" class="error-banner">{{ setupError }}</div>
               <div class="desktop-capability-actions">
                 <el-button @click="selectPage('desktop-env')">更改桌面配置</el-button>
-                <template v-if="desktopChoice.mode==='system' && !desktopChoice.ready && !deskStarting">
-                  <el-button v-if="desktopChoice.backup" @click="manageDesktop('restore')">{{ desktopChoice.manager==='lightdm-auto'?'关闭无人值守并恢复启动配置':'恢复启动配置（下次启动生效）' }}</el-button>
-                  <el-button v-else-if="desktopChoice.manager!=='keep' || desktopChoice.output!=='keep'" @click="manageDesktop('prepare')">{{ desktopChoice.manager==='lightdm-auto'?'开启无人值守（下次启动生效）':'应用登录与输出到下次启动' }}</el-button>
+                <template v-if="desktopChoice.mode==='system' && desktopChoice.access!=='vnc' && !desktopChoice.ready && !deskStarting">
+                  <el-button v-if="desktopChoice.backup" @click="manageDesktop('restore')">{{ desktopChoice.manager?.endsWith('-auto')?'关闭无人值守并恢复启动配置':'恢复启动配置（下次启动生效）' }}</el-button>
+                  <el-button v-else type="primary" @click="manageDesktop('deploy')">一键安装并应用配置</el-button>
                 </template>
                 <el-button v-if="desktopChoice.ready" type="danger" plain @click="manageDesktop('stop')">{{ desktopChoice.mode==='system'?'结束网页共享':'停止网页桌面' }}</el-button>
               </div>
-              <p v-if="desktopChoice.mode==='system'" class="desktop-security-note">
+              <p v-if="desktopChoice.setup?.state==='deployed'">部署完成。启动配置需重启生效，已有匹配会话可直接连接。</p>
+              <p v-if="desktopChoice.mode==='system' && desktopChoice.access!=='vnc'" class="desktop-security-note">
                 {{ desktopChoice.identity?.display ? '已绑定会话 '+desktopChoice.identity.session+' · DISPLAY '+desktopChoice.identity.display+'。' : '' }}
-                <span v-if="desktopChoice.manager==='lightdm-auto'">{{ desktopChoice.backup?'已配置自动登录。首次应用后请重启主机，进入 hdm-seat 专用桌面后开启同屏，无需原桌面确认。':'请先开启无人值守，再重启主机。关闭后也需重启，专用账户和数据会保留。' }}</span>
+                <span v-if="desktopChoice.manager?.endsWith('-auto')">{{ desktopChoice.backup?'已配置自动登录。首次应用后请重启主机，进入 hdm-seat 专用桌面后开启同屏，无需原桌面确认。':'请先一键安装并应用配置，再重启主机。关闭后也需重启，专用账户和数据会保留。' }}</span>
                 <span v-else>请在原桌面接受共享请求。</span>锁屏、切换用户或捕获进程退出会终止共享。
               </p>
               <div ref="desktopStage" class="desktop-stage">

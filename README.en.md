@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.6.13-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.14-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -102,8 +102,4 @@ See the [Web Console architecture](docs/web-console-architecture.md).
 
 ## Desktop modes
 
-Choose a virtual desktop or share one unlocked local X11 session with RustDesk. Sharing requires one active monitor, a matching RustDesk server and approval on the original screen. Boot changes require separate confirmation. Existing VNC and xrdp services require prior configuration.
-
-## Unattended LightDM
-
-Install LightDM, the X11 desktop and display driver, and configure RustDesk for startup and remote input. Select unattended LightDM in system mode, confirm separately and reboot. Local console access grants access to the dedicated hdm-seat desktop. Only its verified single X11 session skips local approval. Stop sharing, restore boot settings and reboot to disable. The account and files remain.
+Choose a virtual desktop or a single active X11 system desktop. Browser-only sharing needs no RustDesk. Dual control requires RustDesk input permissions and a matching display. Confirm deployment separately and reboot for boot settings. Optional unattended login via GDM3, LightDM or SDDM uses hdm-seat. Anyone with local console access can use that desktop. Keep SSH available. Restoring settings retains installed packages and the account. Existing VNC and native RDP may use separate sessions.

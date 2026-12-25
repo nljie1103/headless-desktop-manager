@@ -24,9 +24,80 @@ ready() {
   echo '{"state":"ready"}' > "$control/result.tmp"
   mv "$control/result.tmp" "$control/result.json"
 }
-if [[ $access == web-rustdesk ]]; then
+export DEBIAN_FRONTEND=noninteractive
+install_missing() {
+  local pkg
+  for pkg in "$@"; do
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true) != 'install ok installed' ]]; then
+      apt-get update
+      apt-get install -y --no-remove --no-install-recommends "$@"
+      return
+    fi
+  done
+}
+ensure_rustdesk() {
   stage=rustdesk
-  systemctl is-active --quiet rustdesk.service || exit 1
+  if ! command -v rustdesk >/dev/null; then
+    (
+      cd /opt/hdm/current
+      for module in core/common.sh core/environment.sh core/operation.sh core/backup.sh core/packages.sh core/downloader.sh modules/container/container.sh modules/rustdesk/rustdesk.sh; do
+        source "./$module"
+      done
+      hdm_init
+      HDM_QUICK_APPROVED=1 hdm_rustdesk_install_online latest
+    )
+  fi
+  systemctl enable --now rustdesk.service
+  systemctl is-active --quiet rustdesk.service
+}
+if [[ $access == deploy ]]; then
+  read -r manager remote < <(/usr/bin/python3 -I -c 'import json; p=json.load(open("/var/lib/hdm-desktop-control/profile.json")); print(p["manager"].removesuffix("-auto"),p["access"])')
+  packages=(xserver-xorg-core xserver-xorg-input-all x11-xserver-utils xauth dbus-x11 fonts-dejavu-core)
+  case "$desktop" in
+    gnome) packages+=(gnome-session gnome-shell gnome-settings-daemon nautilus gnome-terminal libgl1-mesa-dri) ;;
+    xfce) packages+=(xfce4 xfce4-terminal) ;;
+    mate) packages+=(mate-desktop-environment-core mate-terminal) ;;
+    kde) packages+=(plasma-desktop plasma-workspace kwin-x11 konsole) ;;
+    *) exit 2 ;;
+  esac
+  case "$manager" in
+    lightdm) packages+=(lightdm lightdm-gtk-greeter) ;;
+    gdm3) packages+=(gdm3 accountsservice) ;;
+    sddm) packages+=(sddm) ;;
+    keep|none) ;;
+    *) exit 2 ;;
+  esac
+  case "$output" in
+    dummy) packages+=(xserver-xorg-video-dummy) ;;
+    vkms) packages+=(kmod) ;;
+    physical) packages+=(xserver-xorg-video-all) ;;
+    keep) ;;
+    *) exit 2 ;;
+  esac
+  case "$remote" in
+    web|web-rustdesk) packages+=(tigervnc-scraping-server) ;;
+    rustdesk) ;;
+    *) exit 2 ;;
+  esac
+  stage=packages
+  install_missing "${packages[@]}"
+  if [[ $remote != web ]]; then ensure_rustdesk; fi
+  stage=deployment
+  if ! reason=$(/usr/local/lib/hdm-web/hdm_host_plan.py prepare); then
+    case "$reason" in account|manager|desktop|pam|custom|dummy|physical|vkms) stage=$reason ;; esac
+    exit 1
+  fi
+  echo '{"state":"deployed"}' > "$control/result.tmp"
+  mv "$control/result.tmp" "$control/result.json"
+  exit 0
+fi
+if [[ $access == rustdesk ]]; then
+  ensure_rustdesk
+  ready
+  exit 0
+fi
+if [[ $access == web-rustdesk || ( $access == web && $display == - ) ]]; then
+  if [[ $access == web-rustdesk ]]; then ensure_rustdesk; fi
   stage=packages
   if [[ ! -x /usr/bin/X0tigervnc || ! -x /usr/bin/xrandr ]]; then
     export DEBIAN_FRONTEND=noninteractive
@@ -51,6 +122,7 @@ if [[ $access == web-rustdesk ]]; then
 fi
 if [[ $access == rdp ]]; then
   stage=rdp
+  install_missing xrdp xorgxrdp
   [[ -x /usr/sbin/xrdp ]] || exit 1
   systemctl start xrdp.service
   systemctl is-active --quiet xrdp.service || exit 1
