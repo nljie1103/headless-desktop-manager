@@ -11,6 +11,7 @@ const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 let authenticated = false
 let profileChoice = {}
 let overviewUnavailable = false
+let sample=0
 let packageTaskStatus = {status:'idle',message:'尚无软件包任务',log_tail:''}
 let installedPackages = [{name:'curl',version:'8.5.0'},{name:'firefox',version:'130.0'}]
 const fixture = createServer(async (req,res) => {
@@ -24,7 +25,15 @@ const fixture = createServer(async (req,res) => {
   }
   if (path === '/api/v1/auth/session') return authenticated ? json(200,{authenticated:true,username:'test-user'}) : json(401,{})
   if (path === '/api/v1/auth/logout') { authenticated = false; return json(200,{authenticated:false}) }
-  if (path === '/api/v1/system/software') return authenticated ? json(200,{schema:1,package_count:installedPackages.length,application_count:1,packages:installedPackages,applications:[{id:'firefox.desktop',name:'Firefox',description:'Web Browser'}]}) : json(401,{})
+  if (path === '/api/v1/system/resources'){
+    sample++
+    return json(200,{cpu:{usage_percent:25},ticks:[sample*100,sample*75],monotonic:sample*3,network:{rx_bytes:sample*6144,tx_bytes:sample*3072},disk:{data:{mount:'/mnt/store',usage_percent:42}}})
+  }
+  if (path === '/api/v1/system/operations') {
+    let body='';for await(const chunk of req) body+=chunk
+    return json(200,JSON.parse(body).action==='mirror'?{hosts:['deb.debian.org']}:{id:'123456789',permissions:{'enable-keyboard':'Y'}})
+  }
+  if (path === '/api/v1/system/software') return authenticated ? json(200,{schema:1,package_count:installedPackages.length,application_count:1,packages:installedPackages,applications:[{id:'firefox.desktop',name:'Firefox',package:'firefox',description:'Web Browser'}]}) : json(401,{})
   if (path === '/api/v1/desktop/compatibility') { for await (const chunk of req) {} return json(200,{issues:[]}) }
   if (path === '/api/v1/desktop/profile') return json(200,profileChoice)
   if (path === '/api/v1/desktop/profile/select') {
@@ -33,7 +42,7 @@ const fixture = createServer(async (req,res) => {
     return json(200,profileChoice)
   }
   if (path === '/api/v1/system/desktop-environments') return json(200,{
-    environments:[],sessions:{Xorg:[],Wayland:[]},display_manager:{},active_graphical_sessions:{items:[]},capabilities:{}
+    graphics:{installed:{xfce:true,xorg:true},cards:[{name:'card0',driver:'virtio_gpu'}],connected:[]},environments:[],sessions:{Xorg:[],Wayland:[]},display_manager:{},active_graphical_sessions:{items:[]},capabilities:{}
   })
   if (path === '/api/v1/tasks') return json(200,{items:[{...packageTaskStatus,started_at:packageTaskStatus.updated_at-3}]})
   if (path === '/api/v1/software/search') return json(200,{items:[{name:'htop',version:'3.2'}],total:1})
@@ -58,7 +67,7 @@ const fixture = createServer(async (req,res) => {
   if (path.startsWith('/api/')) {
     if (!authenticated) return json(401,{})
     if (overviewUnavailable && path.endsWith('/overview')) return json(503,{detail:'暂时无法读取主机'})
-    return json(200,{hdm_version:'5.6.14',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
+    return json(200,{hdm_version:'5.6.15',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
   }
   try {
     const file = path.startsWith('/assets/') ? join(dist,path.slice(1)) : join(dist,'index.html')
@@ -97,6 +106,7 @@ try {
   await input('#login-password','123456');await click('.login-submit')
   await waitFor('!!document.querySelector(".sidebar") && document.body.textContent.includes("Ubuntu 24.04")')
   assert.equal(await evaluate('!!document.querySelector(".login-form")'),false)
+  await waitFor('document.querySelectorAll(".cpu-sparkline>span").length>=2 && document.body.textContent.includes("2 KiB/s") && document.body.textContent.includes("/mnt/store")')
   await click('.sidebar-toggle');await waitFor('document.querySelector(".shell").classList.contains("sidebar-collapsed")')
   await sleep(250)
   assert.equal(await evaluate('document.querySelector(".sidebar").getBoundingClientRect().width'),64)
@@ -113,6 +123,10 @@ try {
   // Software center: plan first, confirm explicitly, then inspect the persistent task.
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("软件中心")).click()')
   await waitFor('!!document.querySelector(".software-install-form") && document.body.textContent.includes("Firefox")')
+  await waitFor('!!document.querySelector(".application-card .package-remove-button") && document.body.textContent.includes("deb.debian.org")')
+  await click('.application-card .package-remove-button')
+  await waitFor('document.querySelector(".software-confirm-dialog")?.textContent.includes("firefox")')
+  await click('.software-confirm-actions button:first-child')
   await click('.software-tabs button:last-child')
   await input('.software-toolbar input','htop')
   await waitFor('document.body.textContent.includes("预览安装")')
@@ -142,26 +156,30 @@ try {
   assert.equal(await evaluate('document.body.textContent.includes("软件包管理")'),true)
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
 
-  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("远程访问")).click()')
-  await waitFor('document.body.textContent.includes("9876")')
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("RustDesk管理")).click()')
+  await waitFor('document.body.textContent.includes("9876") && document.body.textContent.includes("123456789")')
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("远程桌面")).click()')
-  await waitFor('document.querySelectorAll(".choice select").length===5')
-  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".choice select"),s=>s.value)'),['','','','',''])
-  assert.equal(await evaluate('document.querySelector(".choice button").disabled'),true)
-  await click('.choice input[value="system"]')
-  await waitFor('document.querySelector(".choice option[value=wayland]").disabled')
-  await evaluate('Array.from(document.querySelectorAll(".choice select")).forEach((s,i)=>{s.value=["gnome","xorg","gdm3","dummy","web"][i];s.dispatchEvent(new Event("change",{bubbles:true}))})')
-  await waitFor('!document.querySelector(".choice button").disabled')
-  assert.equal(await evaluate('document.querySelector(".choice input[type=checkbox]").disabled'),false)
-  await click('.choice input[type=checkbox]')
-  await click('.choice input[value="virtual"]')
-  await evaluate('Array.from(document.querySelectorAll(".choice select")).forEach((s,i)=>{s.value=["gnome","wayland","none","tigervnc","web"][i];s.dispatchEvent(new Event("change",{bubbles:true}))})')
-  await waitFor('!document.querySelector(".choice button").disabled')
-  await click('.choice button')
-  await waitFor('document.querySelector(".desktop-toolbar-actions button:not([disabled])")?.textContent.includes("一键开启")')
+  await waitFor('!!document.querySelector(".desktop-missing")')
+  await click('.desktop-missing button')
+  await waitFor('document.querySelectorAll(".pick-head").length===5')
+  await waitFor('document.body.textContent.includes("virtio_gpu")')
+  await click('[data-field="desktop"]')
+  assert.equal(await evaluate('document.querySelector("[data-option]").dataset.option'),'xfce')
+  await click('[data-field="protocol"]')
+  assert.equal(await evaluate('document.querySelector("[data-option=wayland]").disabled'),true)
+  await click('[data-option="xorg"]')
+  for (const [field,value] of Object.entries({desktop:"gnome",manager:"gdm3",output:"dummy",access:"web"})){
+    await click('[data-field="'+field+'"]')
+    await click('[data-option="'+value+'"]')
+  }
+  await waitFor('!document.querySelector(".save-choice").disabled')
+  await click('.save-choice')
+  await waitFor('!!document.querySelector(".desktop-toolbar-actions")')
   assert.equal(profileChoice.desktop,'gnome')
-  assert.equal(profileChoice.protocol,'wayland')
+  assert.equal(profileChoice.protocol,'xorg')
+  assert.equal(profileChoice.mode,'system')
+  assert.equal(profileChoice.access,'web')
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
   overviewUnavailable=true
   await click('.top-actions button[title="刷新状态"]')

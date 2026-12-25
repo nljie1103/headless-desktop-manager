@@ -72,6 +72,7 @@ hdm_rustdesk_install_online() {
       fi
     fi
   fi
+  if [[ $mode == official-latest ]]; then mode=latest; fi
   selected=$(hdm_release_query rustdesk "$mode" "$ver") || {
     hdm_warn '官方 RustDesk Release 元数据无法获取或缺少已知 SHA256。'
     if [[ $HDM_SOURCE_POLICY == official-mirror-github ]]; then hdm_mirror_rustdesk; return $?; fi

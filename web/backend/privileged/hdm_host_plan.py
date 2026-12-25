@@ -174,7 +174,7 @@ def plan(profile):
         require(output in ("dummy","physical","vkms"),"output")
         if output=="dummy":
             require(Path("/usr/lib/xorg/modules/drivers/dummy_drv.so").is_file(),"dummy")
-        if output=="vkms":
+        if output=="vkms" and not Path("/sys/module/vkms").is_dir():
             require(subprocess.run(["/usr/sbin/modinfo","vkms"],capture_output=True,timeout=5).returncode==0,"vkms")
         if output=="physical":
             require(any(path.read_text().strip()=="connected" and "Virtual" not in path.parent.name

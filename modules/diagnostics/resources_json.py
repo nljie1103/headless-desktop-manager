@@ -85,13 +85,35 @@ def disk_snapshot(path, require_mount=False):
         return None
 
 
+def data_disk():
+    try:
+        mounts=pathlib.Path("/proc/self/mountinfo").read_text().splitlines()
+        devices={line.split()[2] for line in mounts if line.split()[4]=="/"}
+        choices=[]
+        for line in mounts:
+            parts=line.split()
+            path=parts[4].replace("\\040"," ")
+            source=line.split(" - ",1)[1].split()[1]
+            if parts[2] in devices or path.startswith(("/boot","/snap/","/var/lib/docker/")):
+                continue
+            if path=="/data" or (source.startswith("/dev/") and not source.startswith("/dev/loop")):
+                item=disk_snapshot(path)
+                if item:
+                    choices.append(item)
+        return max(choices,key=lambda x:(x["mount"]=="/data",x["total_bytes"]),default=None)
+    except (OSError,IndexError):
+        return None
+
+
 def main():
+    started=time.monotonic()
     before_cpu = cpu_counters()
     before_net = network_counters()
     time.sleep(0.20)
     after_cpu = cpu_counters()
     after_net = network_counters()
 
+    elapsed=max(time.monotonic()-started,0.001)
     cpu_percent = None
     if before_cpu and after_cpu:
         total_delta = after_cpu[0] - before_cpu[0]
@@ -101,9 +123,9 @@ def main():
 
     network = None
     if before_net and after_net:
-        network = {
-            "rx_bytes_per_second": max(0, after_net["rx_bytes"] - before_net["rx_bytes"]) * 5,
-            "tx_bytes_per_second": max(0, after_net["tx_bytes"] - before_net["tx_bytes"]) * 5,
+        network = {**after_net,
+            "rx_bytes_per_second": max(0, after_net["rx_bytes"] - before_net["rx_bytes"]) / elapsed,
+            "tx_bytes_per_second": max(0, after_net["tx_bytes"] - before_net["tx_bytes"]) / elapsed,
             "interfaces": max(0, sum(1 for line in pathlib.Path("/proc/net/dev").read_text().splitlines()[2:] if ":" in line and line.split(":", 1)[0].strip() != "lo")),
         }
 
@@ -124,9 +146,10 @@ def main():
     payload = {
         "schema": 1,
         "sampled_at": time.time(),
+        "ticks":after_cpu, "monotonic":time.monotonic(),
         "cpu": {"usage_percent": cpu_percent, "logical_cores": os.cpu_count(), "load_1m": load[0], "load_5m": load[1], "load_15m": load[2]},
         "memory": memory_snapshot(),
-        "disk": {"root": disk_snapshot("/"), "data": disk_snapshot("/data", require_mount=True)},
+        "disk": {"root": disk_snapshot("/"), "data": data_disk()},
         "network": network,
         "uptime_seconds": uptime,
         "process_count": process_count,

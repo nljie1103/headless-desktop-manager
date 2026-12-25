@@ -351,6 +351,16 @@ def launch_desktop(identifier):
 
 def main(argv:list[str])->int:
     if os.geteuid()!=0: raise ActionError("此固定操作必须通过 HDM 限定的 sudo 权限调用。",403)
+    if argv==["console-ops"]:
+        payload=sys.stdin.buffer.read(8193)
+        if len(payload)>8192:
+            raise ActionError("请求过长",422)
+        result=subprocess.run([SYSTEMD_RUN,"--quiet","--pipe","--wait","--collect","--setenv=HOME=/root",
+            "--","/usr/local/lib/hdm-web/hdm_console_ops.py"],input=payload,capture_output=True)
+        if result.returncode:
+            raise ActionError("系统管理任务执行失败",503)
+        sys.stdout.buffer.write(result.stdout)
+        return 0
     if argv[:1]==["desktop"]:
         spec=importlib.util.spec_from_file_location("hdm_desktop_control",Path(__file__).with_name("hdm_desktop_control.py"))
         controller=importlib.util.module_from_spec(spec)

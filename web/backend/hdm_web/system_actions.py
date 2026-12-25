@@ -16,11 +16,11 @@ class SystemActionError(RuntimeError):
         self.status_code = status_code
 
 
-def _call(arguments: list[str], timeout: int = 30) -> dict[str, Any]:
+def _call(arguments: list[str], timeout: int = 30, data=None) -> dict[str, Any]:
     try:
         result = subprocess.run(
             [SUDO, "-n", HELPER, *arguments],
-            stdin=subprocess.DEVNULL,
+            **({"stdin":subprocess.DEVNULL} if data is None else {"input":json.dumps(data,ensure_ascii=False)}),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

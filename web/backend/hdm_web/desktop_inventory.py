@@ -161,6 +161,30 @@ def _display_manager() -> dict[str, str]:
     }
 
 
+def graphics_inventory(packages, sessions, environments, drm=Path("/sys/class/drm")):
+    cards=[]
+    outputs=[]
+    for card in sorted(drm.glob("card*")):
+        try:
+            if re.fullmatch(r"card\d+",card.name):
+                driver=card/"device/driver"
+                cards.append({"name":card.name,"driver":driver.resolve().name if driver.exists() else "unknown"})
+            elif (card/"status").read_text().strip()=="connected":
+                outputs.append(card.name)
+        except (OSError,RuntimeError):
+            continue
+    vkms=Path("/sys/module/vkms").is_dir() or any(c["driver"]=="vkms" for c in cards)
+    installed={e["name"].split()[0].lower():e["installed"] for e in environments}
+    installed.update({m:m in packages for m in ("gdm3","lightdm","sddm","rustdesk")})
+    installed.update(xorg="xserver-xorg-core" in packages,wayland=bool(sessions.get("Wayland")),
+                     physical=any("virtual" not in x.lower() for x in outputs),vkms=vkms,
+                     dummy="xserver-xorg-video-dummy" in packages or Path("/usr/lib/xorg/modules/drivers/dummy_drv.so").is_file(),
+                     xvfb="xvfb" in packages,tigervnc="tigervnc-standalone-server" in packages,
+                     web="tigervnc-scraping-server" in packages,rdp="xrdp" in packages)
+    installed["web-rustdesk"]=installed["web"] and installed["rustdesk"]
+    return {"cards":cards,"connected":outputs,"installed":installed}
+
+
 def detect_desktop_environment() -> dict[str, Any]:
     packages = _installed_packages()
     environments = []
@@ -177,6 +201,7 @@ def detect_desktop_environment() -> dict[str, Any]:
     return {
         "schema": 1,
         "environments": environments,
+        "graphics":graphics_inventory(packages,sessions,environments),
         "sessions": sessions,
         "active_graphical_sessions": active,
         "display_manager": _display_manager(),

@@ -27,13 +27,16 @@ ready() {
 export DEBIAN_FRONTEND=noninteractive
 install_missing() {
   local pkg
+  local -a missing=()
   for pkg in "$@"; do
     if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true) != 'install ok installed' ]]; then
-      apt-get update
-      apt-get install -y --no-remove --no-install-recommends "$@"
-      return
+      missing+=("$pkg")
     fi
   done
+  if ((${#missing[@]})); then
+    apt-get update
+    apt-get install -y --no-remove --no-install-recommends "${missing[@]}"
+  fi
 }
 ensure_rustdesk() {
   stage=rustdesk
@@ -68,8 +71,8 @@ if [[ $access == deploy ]]; then
     *) exit 2 ;;
   esac
   case "$output" in
-    dummy) packages+=(xserver-xorg-video-dummy) ;;
-    vkms) packages+=(kmod) ;;
+    dummy) [[ -f /usr/lib/xorg/modules/drivers/dummy_drv.so ]] || packages+=(xserver-xorg-video-dummy) ;;
+    vkms) [[ -d /sys/module/vkms ]] || packages+=(kmod) ;;
     physical) packages+=(xserver-xorg-video-all) ;;
     keep) ;;
     *) exit 2 ;;

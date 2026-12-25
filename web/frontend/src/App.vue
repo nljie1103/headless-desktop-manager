@@ -2,6 +2,7 @@
 import DesktopChoice from './DesktopChoice.vue'
 import TaskHistory from './TaskHistory.vue'
 import PackageCatalog from './PackageCatalog.vue'
+import HostSettings from './HostSettings.vue'
 import RustDeskService from './RustDeskService.vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { chooseDesktopResolution, normalizeDesktopPixelRatio, shouldRestoreDesktopResolution } from './desktopSizing'
@@ -140,7 +141,7 @@ const nav = [
   { id: 'desktop-env', label: '桌面环境', icon: '▧', group: '系统管理' },
   { id: 'desktop', label: '远程桌面', icon: '▣', group: '系统管理' },
   { id: 'software', label: '软件中心', icon: '▦', group: '系统管理' },
-  { id: 'rustdesk', label: '远程访问', icon: '⌁', group: '系统管理' },
+  { id: 'rustdesk', label: 'RustDesk管理', icon: '⌁', group: '系统管理' },
   { id: 'diagnosis', label: '诊断中心', icon: '⌕', group: '维护' },
   { id: 'tasks', label: '任务中心', icon: '≡', group: '维护' },
   { id: 'updates', label: '在线更新', icon: '⇧', group: '维护' },
@@ -173,6 +174,7 @@ const filteredPackages = computed(() => {
   return packages.filter((item: Json) => (item.name + ' ' + item.version).toLocaleLowerCase().includes(query))
 })
 function formatBytes(value: unknown) {
+  if(value==null) return '—'
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GiB'
@@ -180,6 +182,7 @@ function formatBytes(value: unknown) {
   return bytes + ' B'
 }
 function formatRate(value: unknown) {
+  if(value==null) return '—'
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + ' MiB/s'
@@ -193,6 +196,7 @@ function formatKbps(value: unknown) {
   return number.toFixed(0) + ' Kbps'
 }
 function formatPercent(value: unknown) {
+  if(value==null) return '—'
   const number = Number(value)
   return Number.isFinite(number) ? number.toFixed(1) + '%' : '—'
 }
@@ -221,20 +225,39 @@ async function api(path: string, options: RequestInit = {}): Promise<Json | Json
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'API 请求失败：' + response.status)
   return response.json()
 }
+const resourceError=ref('')
+let sampling=false
 async function refreshResources() {
+  if(sampling) return
   if (!connected.value) return
   try {
+    sampling=true
     const snapshot = await api('/api/v1/system/resources') as Json
+    if(!connected.value)return
+    const last=liveResources.value
+    const dt=snapshot.monotonic-last?.monotonic
+    if(last && dt>0 && dt<60){
+      if(snapshot.ticks && last.ticks && snapshot.cpu){
+        const total=snapshot.ticks[0]-last.ticks[0], idle=snapshot.ticks[1]-last.ticks[1]
+        if(total>0 && idle>=0 && idle<=total) snapshot.cpu.usage_percent=100*(total-idle)/total
+      }
+      for(const key of ['rx_bytes','tx_bytes']){
+        const diff=snapshot.network?.[key]-last.network?.[key]
+        if(diff>=0) snapshot.network[key+'_per_second']=diff/dt
+      }
+    }
+    resourceError.value=''
     liveResources.value = snapshot
     const value = Number(snapshot.cpu?.usage_percent)
-    if (Number.isFinite(value)) resourceHistory.value = [...resourceHistory.value, value].slice(-36)
+    if (snapshot.cpu?.usage_percent!=null && Number.isFinite(value)) resourceHistory.value = [...resourceHistory.value, value].slice(-36)
   } catch (e) {
     if (e instanceof Error && e.message.includes('登录已过期')) {
       connected.value = false
       stopResourcePolling()
       error.value = e.message
     }
-  }
+    resourceError.value='实时采样失败，正在重试。'
+  } finally { sampling=false }
 }
 function startResourcePolling() {
   stopResourcePolling()
@@ -378,18 +401,16 @@ async function loadData() {
   loading.value = true
   error.value = ''
   try {
-    const [status, findingsResult, stages, resourcesResult] = await Promise.all([
+    startResourcePolling()
+    const [status, findingsResult, stages] = await Promise.all([
       api('/api/v1/system/overview'),
       api('/api/v1/system/diagnosis'),
       api('/api/v1/system/desktop-chain'),
-      api('/api/v1/system/resources'),
     ])
     if (!connected.value) return
     overview.value = status as Json
     diagnosis.value = findingsResult as Json
     chain.value = stages as Json | Json[]
-    liveResources.value = resourcesResult as Json
-    startResourcePolling()
     if (page.value === 'software') void loadSoftware()
     lastUpdated.value = new Date().toLocaleString()
   } catch (e) { error.value = e instanceof Error ? e.message : '无法连接 HDM API' }
@@ -624,7 +645,6 @@ async function readChoice(autoConnect=false) {
       if(serial!==setupSerial || !connected.value) return
     }
     if(!result.desktop && page.value==='desktop') {
-      selectPage('desktop-env')
       return
     }
     if(result.setup?.state==='failed'){
@@ -670,7 +690,7 @@ async function manageDesktop(operation:string,choice:Json=desktopChoice.value){
   finally{ setupPending.value=false }
 }
 function openDesktop(){
-  if (!desktopChoice.value.desktop) {selectPage('desktop-env');return}
+  if (!desktopChoice.value.desktop) return
   if(desktopChoice.value.ready || desktopChoice.value.access==='vnc') void connectDesktop()
   else void manageDesktop('start')
 }
@@ -693,7 +713,7 @@ async function connectDesktop() {
       status = await api('/api/v1/desktop/status') as Json
     }
     if (generation !== desktopGeneration) return
-    if (status.configured === false) { disconnectDesktop(); selectPage("desktop-env"); return }
+    if (status.configured === false) { disconnectDesktop(); void readChoice(); return }
     desktopStatus.value = status
     if (!status.available) throw new Error(status.reason || '浏览器桌面当前不可用')
     const response = await fetch(appPath('/api/v1/desktop/session'), {
@@ -992,6 +1012,7 @@ async function refreshSoftwareTask() {
   taskError.value = ''
   try {
     const previousTask = softwareTask.value
+    sampling=true
     const snapshot = await api('/api/v1/software/task') as Json
     if (!connected.value || previousTask !== softwareTask.value) return
     softwareTask.value = snapshot
@@ -1085,6 +1106,7 @@ async function refreshUpdateTask() {
   updateTaskError.value = ''
   try {
     const previousTask = updateTask.value
+    sampling=true
     const snapshot = await api('/api/v1/update/task') as Json
     if (!connected.value || previousTask !== updateTask.value) return
     updateTask.value = snapshot
@@ -1236,13 +1258,13 @@ function selectPage(id: Page) {
               <article class="summary-card"><div class="card-top"><span>内存使用</span><span class="card-symbol">▥</span></div><strong class="summary-value">{{ formatPercent(resources.memory?.usage_percent) }}</strong><small>{{ formatBytes(resources.memory?.used_bytes) }} / {{ formatBytes(resources.memory?.total_bytes) }}</small></article>
               <article class="summary-card"><div class="card-top"><span>系统盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(rootDisk.usage_percent) }}</strong><small>{{ formatBytes(rootDisk.free_bytes) }} 可用 · 根分区</small></article>
               <article class="summary-card"><div class="card-top"><span>图形会话</span><span class="card-symbol">▣</span></div><strong class="summary-value">{{ sessions.length ? sessions.length + ' 个' : '未检测到' }}</strong><small>{{ display.gdm3_service === 'active' ? 'GDM3 运行中' : '登录管理器状态待核实' }}</small></article>
-              <article class="summary-card"><div class="card-top"><span>数据盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(dataDisk.usage_percent) }}</strong><small>{{ formatBytes(dataDisk.free_bytes) }} 可用 · /data</small></article>
+              <article class="summary-card"><div class="card-top"><span>数据盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ dataDisk.mount ? formatPercent(dataDisk.usage_percent) : '无独立盘' }}</strong><small>{{ dataDisk.mount ? formatBytes(dataDisk.free_bytes)+' 可用 · '+dataDisk.mount : '未检测到独立数据挂载点' }}</small></article>
               <article class="summary-card"><div class="card-top"><span>网络接收</span><span class="card-symbol">↓</span></div><strong class="summary-value">{{ formatRate(network.rx_bytes_per_second) }}</strong><small>{{ network.interfaces ?? '—' }} 个网络接口</small></article>
               <article class="summary-card"><div class="card-top"><span>网络发送</span><span class="card-symbol">↑</span></div><strong class="summary-value">{{ formatRate(network.tx_bytes_per_second) }}</strong><small>{{ resources.process_count ?? '—' }} 个系统进程</small></article>
               <article class="summary-card"><div class="card-top"><span>远程访问</span><span class="card-symbol">⌘</span></div><strong class="summary-value">{{ statusLabel(rustdesk.service) }}</strong><small>RustDesk 服务 · 外部连接未实测</small></article>
             </div>
 
-            <section class="panel resource-panel"><div class="panel-heading"><div><h3>CPU 实时趋势</h3><p>每 3 秒采样 · 最近 {{ cpuHistory.length }} 个采样点</p></div><span class="section-tag">LIVE</span></div><div class="cpu-sparkline"><span v-for="(sample, index) in cpuHistory" :key="index" :title="sample.toFixed(1) + '%'" :style="{ height: Math.max(4, sample) + '%' }"></span><div v-if="!cpuHistory.length" class="empty-state">等待第一个采样点…</div></div><div class="resource-foot"><span>CPU {{ formatPercent(resources.cpu?.usage_percent) }}</span><span>内存 {{ formatPercent(resources.memory?.usage_percent) }}</span><span>运行 {{ Math.floor(Number(resources.uptime_seconds ?? 0) / 3600) }} 小时</span></div></section>
+            <section class="panel resource-panel"><div class="panel-heading"><div><h3>CPU 实时趋势</h3><p v-if="resourceError">{{ resourceError }}</p><p>每 3 秒采样 · 最近 {{ cpuHistory.length }} 个采样点</p></div><span class="section-tag">LIVE</span></div><div class="cpu-sparkline"><span v-for="(sample, index) in cpuHistory" :key="index" :title="sample.toFixed(1) + '%'" :style="{ height: Math.max(1, sample) + '%' }"></span><div v-if="!cpuHistory.length" class="empty-state">等待第一个采样点…</div></div><div class="resource-foot"><span>CPU {{ formatPercent(resources.cpu?.usage_percent) }}</span><span>内存 {{ formatPercent(resources.memory?.usage_percent) }}</span><span>运行 {{ Math.floor(Number(resources.uptime_seconds ?? 0) / 3600) }} 小时</span></div></section>
 
             <div class="section-row"><div><h2>系统状态</h2><p>数据来自现有 HDM 只读诊断接口</p></div><span class="section-tag">READ ONLY</span></div>
             <div class="two-column">
@@ -1261,7 +1283,7 @@ function selectPage(id: Page) {
 
           <template v-else-if="page === 'desktop-env'">
             <div v-if="setupError" class="error-banner">{{ setupError }}</div>
-            <DesktopChoice :api="api" :saved="desktopChoice" :pending="setupPending" @save="manageDesktop('select',$event)" @stop="manageDesktop('stop')" />
+            <DesktopChoice :inventory="desktopInventory" :api="api" :saved="desktopChoice" :pending="setupPending" @save="manageDesktop('select',$event)" @stop="manageDesktop('stop')" />
             <section class="panel full-panel">
               <div class="panel-heading">
                 <div><h3>桌面环境检测</h3><p>只读识别已安装的软件包和系统提供的会话入口，不会修改当前桌面。</p></div>
@@ -1298,7 +1320,7 @@ function selectPage(id: Page) {
               <div v-if="desktopInventory" class="desktop-capability-note">
                 <b>主机登录桌面检测</b>
                 <p>已安装软件包、可用会话入口、活动图形会话和登录管理器分别检测，不会将其中一种状态误判为另一种。</p>
-                <p>这里显示主机状态。上方选择只控制独立网页桌面。</p>
+                <p>系统桌面为全机配置，网页和 RustDesk 使用同一个已登录的 X11 屏幕。</p>
                 <div class="desktop-capability-actions">
                   <el-button @click="selectPage('software')">打开软件中心</el-button>
                 </div>
@@ -1307,7 +1329,12 @@ function selectPage(id: Page) {
           </template>
 
           <template v-else-if="page === 'desktop'">
-            <section v-if="desktopChoice.access==='rustdesk'" class="panel full-panel">
+            <section v-if="!desktopChoice.desktop" class="panel full-panel desktop-missing">
+              <h3>远程桌面</h3><div v-if="setupError" class="error-banner">{{setupError}}</div>
+              <p>尚未选择桌面环境。请先配置这台机器的桌面、图形协议、登录管理器、显示输出和访问方式。</p>
+              <el-button type="primary" @click="selectPage('desktop-env')">前往选择桌面环境</el-button>
+            </section>
+            <section v-else-if="desktopChoice.access==='rustdesk'" class="panel full-panel">
               <h3>RustDesk 客户端访问</h3>
               <p>{{ desktopChoice.ready?'RustDesk 服务运行中。':'服务尚未运行。' }}请配置 RustDesk 访问密码和键鼠权限，使用原生客户端连接。</p>
               <p v-if="desktopChoice.setup?.state==='deployed'">部署完成，请重启使启动配置生效。</p>
@@ -1450,6 +1477,7 @@ function selectPage(id: Page) {
                 <span class="section-tag">APT MANAGED</span>
               </div>
               <div v-if="softwareActionError" class="error-banner">{{ softwareActionError }}</div>
+              <HostSettings :api="api" mirrors />
               <div class="software-summary">
                 <div><b>{{ software?.application_count ?? '—' }}</b><small>桌面应用入口</small></div>
                 <div><b>{{ software?.package_count ?? '—' }}</b><small>已安装软件包</small></div>
@@ -1474,8 +1502,8 @@ function selectPage(id: Page) {
               <template v-else-if="softwareView === 'apps'">
                 <div class="application-grid">
                   <article v-for="app in filteredApps" :key="app.id" class="application-card">
-                    <div class="application-icon">▣</div>
-                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.id }}</code><button class="text-button" @click="launchApp(app)">启动应用</button></div>
+                    <div class="application-icon"><img v-if="app.icon && !app.iconMissing" loading="lazy" :src="appPath('/api/v1/software/icon')+'?name='+encodeURIComponent(app.icon)" alt="" @error="app.iconMissing=true"/><span v-else>{{app.name.slice(0,1)}}</span></div>
+                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.package || app.id }}</code><button class="text-button" @click="launchApp(app)">启动应用</button> <button v-if="app.package" class="package-remove-button" :disabled="softwareActionLoading || softwareTask?.status==='running'" @click="requestSoftwareAction('remove',app.package)">卸载</button><small v-else>未匹配到 APT 安装包</small></div>
                   </article>
                   <div v-if="!filteredApps.length" class="empty-state">没有匹配的桌面应用。</div>
                 </div>
@@ -1491,7 +1519,7 @@ function selectPage(id: Page) {
             </section>
           </template>
 
-          <RustDeskService v-else-if="page === 'rustdesk'" :api="api" />
+          <template v-else-if="page === 'rustdesk'"><HostSettings :api="api"/><RustDeskService :api="api" /></template>
 
           <template v-else-if="page === 'updates'">
             <section class="panel full-panel update-panel">

@@ -97,9 +97,25 @@ def applications():
     return sorted(result, key=lambda item: item["name"].casefold())
 
 
+def attach_packages(apps):
+    by_path={"/"+entry["id"]:entry for entry in apps}
+    if not by_path:
+        return
+    try:
+        result=subprocess.run(["dpkg-query","-S","--",*by_path],capture_output=True,text=True,
+                              errors="replace",timeout=6,check=False)
+    except (OSError,subprocess.TimeoutExpired):
+        return
+    for line in result.stdout.splitlines():
+        owner,_,path=line.partition(": ")
+        if path in by_path and re.fullmatch(r"[a-z0-9][a-z0-9+.-]{0,127}",owner):
+            by_path[path]["package"]=owner
+
+
 def main():
     packages = installed_packages()
     apps = applications()
+    attach_packages(apps)
     print(json.dumps({
         "schema": 1,
         "package_count": len(packages),

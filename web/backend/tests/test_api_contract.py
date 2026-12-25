@@ -266,6 +266,18 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["cpu"]["usage_percent"], 12.5)
 
+    def test_console_admin_boundary(self):
+        path="/api/v1/system/operations"
+        self.assertEqual(self.client.post(path,json={"action":"info"}).status_code,401)
+        with patch("hdm_web.main.system_actions._call",return_value={"id":"123"}) as call:
+            for body in ({"action":"install"},{"action":"mirror","mirror":"tuna"},
+                         {"action":"password","password":"fixture"},{"action":"exec","confirm":True}):
+                self.assertEqual(self.client.post(path,headers=self.headers,json=body).status_code,422)
+            call.assert_not_called()
+            response=self.client.post(path,headers=self.headers,json={"action":"info"})
+            self.assertEqual(response.json()["id"],"123")
+            self.assertEqual(call.call_args.args[0],["console-ops"])
+
     def test_software_inventory_requires_bearer_and_returns_catalog(self):
         self.assertEqual(self.client.get("/api/v1/system/software").status_code, 401)
         response = self.client.get("/api/v1/system/software", headers=self.headers)

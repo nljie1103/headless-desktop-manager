@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.14-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.15-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -46,15 +46,13 @@ sudo hdm
 
 ## 网页桌面
 
-首次进入「远程桌面」会跳转到「桌面环境」。分别选择桌面和协议，保存后点「一键开启网页桌面」。仅在确认后安装缺少的组件。托管会话通过 TigerVNC 独立虚拟屏幕提供，不更改主机的登录管理器。请通过 HTTPS 访问控制台。
+未配置时，远程桌面页会提示选择全机桌面环境。选择 Xorg 后，网页端通过 X0tigervnc 共享已有显示，RustDesk 可以同时操作该桌面。HDM 只通过本机 Unix 套接字连接此共享服务。已有独立虚拟桌面可以继续使用，迁移前须先保存工作并停止旧会话。请通过 HTTPS 访问。
 
-- GNOME、XFCE 可选 Xorg/X11 或嵌套 Wayland。GNOME 需支持对应模式的 Shell，XFCE Wayland 需 4.20+ 和 labwc。MATE 支持 X11。
-- 断开连接不退出桌面。更换组合前请保存工作并停止托管桌面。主机重启后需再次开启。
-- 已有 VNC 用户请选择「使用已有本机 VNC」。HDM 不会覆盖其配置或密码。
+软件中心根据桌面入口查询所属 Debian 软件包并提供卸载预览。无对应包、受保护组件和涉及额外删除的操作不会直接卸载。镜像设置可切换 Debian / Ubuntu 已识别的主仓库，保留独立安全仓库和第三方源，可恢复备份。
 
 ## 🔐 RustDesk 访问权限
 
-在 `sudo hdm` 中选择 **`6 → 11 访问权限管理`**，可以设置完全访问、仅查看、自定义权限，并分别开关键盘鼠标、剪贴板、文件传输、音频、TCP 隧道、远程重启及会话录制。**`6 → 11 → 13`** 诊断客户端设置全灰、Polkit 授权及配置问题。
+进入「RustDesk管理」安装最新版客户端，查询设备 ID，应用 ID 服务器、中继服务器和公钥，或设置永久密码与八项权限。修改远程配置使用受限管理员代理。授权会影响远程用户能做的操作，重启服务可能断开连接。面板显示本地配置读回结果，仍需实际连接验证。
 
 权限保存采用 root 和当前登录用户配置双端读回、备份与失败回滚。RustDesk 运行期间更改权限可能短暂中断当前远程连接，因此只在必要时确认一次。**GUI 全灰不一定是权限值问题**：管理员 Unlock、XFCE 的 Polkit 图形授权代理，以及服务端更高优先级的策略，都可能影响 GUI 能否编辑。[RustDesk 官方权限说明](https://rustdesk.com/docs/zh-cn/self-host/client-configuration/advanced-settings/)。
 
@@ -129,4 +127,4 @@ Web 控制台提供用户名/密码登录、系统状态、诊断、软件清单
 - 系统桌面可选仅网页、仅 RustDesk 或网页与 RustDesk 同屏。仅网页模式不检查或安装 RustDesk。选择同屏时要求同一用户、同一显示编号、一个活动 X11 屏幕，并需在 RustDesk 中允许键鼠控制。锁屏或切换用户会结束共享。
 - 例如选择 GNOME、Xorg、GDM3、Xorg Dummy、仅网页，保存后点击「一键安装并应用配置」。主机软件源需提供对应 X11 会话。软件包安装可能启动服务，启动设置需重启生效。备份用于恢复托管配置，不回退安装的软件包。
 - 无人值守为可选开关，支持 GDM3、LightDM 和 SDDM。启用后重启自动登录无 sudo 权限的 hdm-seat，网页免原桌面确认。能访问物理或云控制台的人可操作桌面。未启用时需登录并确认共享。请保留 SSH 恢复通道。结束共享并恢复启动配置后重启，专用账户及文件保留。
-- 独立网页桌面支持 TigerVNC 或 Xvfb，嵌套 Wayland 仅供 GNOME 和支持的 XFCE 版本。已有本机 VNC 需自行提供服务。原生 RDP 可按需安装 xrdp，可能创建独立会话。两种外部服务均不保证与系统桌面同屏。
+- 旧版独立桌面配置继续兼容。已有本机 VNC 需自行提供服务。原生 RDP 可按需安装 xrdp，可能创建独立会话。两种外部服务均不保证与系统桌面同屏。

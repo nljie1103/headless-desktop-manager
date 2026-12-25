@@ -296,7 +296,7 @@ async def desktop_chain():
 @app.get("/api/v1/system/resources", dependencies=[Depends(require_bearer)])
 async def system_resources():
     try:
-        return adapter().resources()
+        return await asyncio.to_thread(adapter().resources)
     except HDMCommandError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -304,9 +304,32 @@ async def system_resources():
 @app.get("/api/v1/system/software", dependencies=[Depends(require_bearer)])
 async def system_software():
     try:
-        return adapter().software()
+        return await asyncio.to_thread(adapter().software)
     except HDMCommandError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/software/icon", dependencies=[Depends(require_bearer)])
+async def software_icon(name: str):
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_+.-]{1,160}",name):
+        raise HTTPException(404)
+    stem=name.removesuffix(".png").removesuffix(".svg")
+    paths=[Path("/usr/share/icons")/theme/size/"apps"/(stem+suffix)
+           for theme in ("hicolor","Yaru","Adwaita")
+           for size,suffix in (("64x64",".png"),("48x48",".png"),("128x128",".png"),("scalable",".svg"),("32x32",".png"))]
+    paths.append(Path("/usr/share/pixmaps")/(stem+".png"))
+    for path in paths:
+        try:
+            real=path.resolve(strict=True)
+            if not real.is_relative_to("/usr/share/icons") and not real.is_relative_to("/usr/share/pixmaps"):
+                continue
+            if real.is_file() and real.stat().st_size<=524288 and real.stat().st_uid==0:
+                return Response(real.read_bytes(),media_type="image/png" if path.suffix==".png" else "image/svg+xml",
+                    headers={"Content-Security-Policy":"default-src 'none'; sandbox","Cache-Control":"private,max-age=3600"})
+        except (OSError,RuntimeError):
+            continue
+    raise HTTPException(404)
 
 
 @app.post("/api/v1/software/plan", dependencies=[Depends(require_bearer)])
@@ -374,6 +397,34 @@ async def history():
     records["items"].sort(key=lambda t: t.get("updated_at", 0), reverse=True)
     records["items"] = records["items"][:50]
     return records
+
+
+class ConsoleOperation(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    action: Literal["info","install","permission","password","servers","mirror"]
+    confirm: StrictBool=False
+    mirror: Literal["status","official","tuna","aliyun","ustc","restore"]="status"
+    server: StrictStr=Field(default="",max_length=255)
+    relay: StrictStr=Field(default="",max_length=255)
+    key: StrictStr=Field(default="",max_length=256)
+    password: StrictStr=Field(default="",max_length=512,repr=False)
+    flag: StrictStr=Field(default="",max_length=64)
+    value: Literal["Y","N"]="N"
+
+
+@app.post("/api/v1/system/operations", dependencies=[Depends(require_bearer)])
+async def console_operations(request: ConsoleOperation):
+    if request.action!="info" and not (request.action=="mirror" and request.mirror=="status") and not request.confirm:
+        raise HTTPException(422,"请确认系统变更。")
+    data=request.model_dump(exclude_unset=True)
+    if request.action=="mirror":
+        data["mirror"]=request.mirror
+    else:
+        data.pop("mirror",None)
+    result=await system_call(system_actions._call,["console-ops"],950,data)
+    if result.get("error"):
+        raise HTTPException(409,result["error"])
+    return result
 
 
 @app.get("/api/v1/rustdesk", dependencies=[Depends(require_bearer)])

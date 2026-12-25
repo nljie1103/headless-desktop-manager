@@ -101,6 +101,9 @@ fi
 rm -f -- "$desktop_unit" "$desktop_setup" "$desktop_launcher"
 systemctl daemon-reload
 rm -f -- /etc/hdm/web-password.cred
+if grep -Fq 'HDM console operations' /usr/local/lib/hdm-web/hdm_console_ops.py 2>/dev/null; then
+  rm -f -- /usr/local/lib/hdm-web/hdm_console_ops.py /usr/local/lib/hdm-web/console-rustdesk.sh
+fi
 # All checks passed. Stop the managed service before removing its unit.
 if ((have_unit)); then
   systemctl disable --now hdm-web.service
