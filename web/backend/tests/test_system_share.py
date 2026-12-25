@@ -52,6 +52,56 @@ class SystemTests(unittest.TestCase):
         with patch.object(bridge,"run",return_value="Monitors: 1\n0: DUMMY0"):
             bridge.check_output("dummy")
 
+    def test_unattended_only_for_managed_user(self):
+        self.assertFalse(controller.policy.issues(dict(SYSTEM,manager="lightdm-auto")))
+        self.assertTrue(controller.policy.issues(dict(SYSTEM,manager="lightdm-auto",mode="virtual")))
+        self.assertEqual(bridge.query_required("lightdm"),"1")
+        with patch.object(bridge.pwd,"getpwuid",return_value=SimpleNamespace(pw_name="alice")):
+            with self.assertRaisesRegex(ValueError,"account"):
+                bridge.query_required("lightdm-auto")
+            with patch.object(bridge,"run",side_effect=["2 alice",INFO]), self.assertRaisesRegex(ValueError,"account"):
+                bridge.seat(dict(SYSTEM,manager="lightdm-auto"))
+        with patch.object(bridge.pwd,"getpwuid",return_value=SimpleNamespace(pw_name="hdm-seat")):
+            self.assertEqual(bridge.query_required("lightdm-auto"),"0")
+
+    def test_dedicated_account_validation(self):
+        user=SimpleNamespace(pw_uid=1050,pw_gid=1050,pw_dir="/home/hdm-seat")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(host,"ROOT",Path(tmp)), \
+                patch.object(host.pwd,"getpwnam",return_value=user), patch.object(host.grp,"getgrgid",
+                return_value=SimpleNamespace(gr_name="hdm-seat")), patch.object(host.os,"getgrouplist",
+                return_value=[1050]) as groups, patch.object(host.subprocess,"run") as run:
+            with self.assertRaisesRegex(ValueError,"account"):
+                host.dedicated_user()
+            run.assert_not_called()
+            (Path(tmp)/"seat-uid").write_text("1050")
+            run.return_value=SimpleNamespace(returncode=0,stdout="",stderr="")
+            with self.assertRaisesRegex(ValueError,"account"):
+                host.dedicated_user()
+            run.return_value=SimpleNamespace(returncode=1,stdout="User hdm-seat is not allowed to run sudo on host.",stderr="")
+            host.dedicated_user()
+            groups.return_value=[1050,27]
+            with self.assertRaisesRegex(ValueError,"account"):
+                host.dedicated_user()
+
+    def test_lightdm_plan_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths={"auto":Path(tmp)/"auto","target":Path(tmp)/"target"}
+            def read(k):
+                if paths[k].is_symlink():
+                    return str(paths[k].readlink())
+                return paths[k].read_text() if paths[k].exists() else None
+            with patch.object(host,"BACKUP",Path(tmp)/"backup"), patch.object(host,"FILES",paths), \
+                 patch.object(host,"snapshot",side_effect=read), patch.object(host,"dedicated_user") as user, \
+                 patch.object(host,"plan",return_value={"auto":"test","target":"/graphical.target"}), \
+                 patch.object(host.subprocess,"run"):
+                profile=dict(SYSTEM,manager="lightdm-auto")
+                host.apply("prepare",profile)
+                user.assert_called_once()
+                self.assertEqual(read("target"),"/graphical.target")
+                host.apply("restore",profile)
+                self.assertIsNone(read("auto"))
+                self.assertIsNone(read("target"))
+
     def test_boot_backup_and_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"manager"

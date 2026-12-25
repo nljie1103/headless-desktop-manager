@@ -6,7 +6,7 @@ const emit = defineEmits<{save:[choice:Choice],stop:[]}>()
 const fields = [
   {key:'desktop',title:'桌面环境', options:{gnome:'GNOME',xfce:'XFCE',mate:'MATE',kde:'KDE Plasma',external:'外部服务提供'}},
   {key:'protocol',title:'图形协议', options:{xorg:'Xorg / X11',wayland:'Wayland',vnc:'沿用外部 VNC'}},
-  {key:'manager',title:'登录管理器', options:{none:'不启用',keep:'保持系统现状',gdm3:'GDM3',lightdm:'LightDM',sddm:'SDDM'}},
+  {key:'manager',title:'登录管理器', options:{none:'不启用',keep:'保持系统现状',gdm3:'GDM3',lightdm:'LightDM','lightdm-auto':'LightDM 无人值守（专用账户）',sddm:'SDDM'}},
   {key:'output',title:'显示输出', options:{keep:'保持当前输出',physical:'物理显示器',dummy:'Xorg Dummy',vkms:'VKMS',xvfb:'Xvfb',tigervnc:'TigerVNC 虚拟显示'}},
   {key:'access',title:'远程访问', options:{web:'网页桌面', 'web-rustdesk':'网页 + RustDesk 同屏',vnc:'已有本机 VNC',rdp:'原生 RDP（xrdp）'}}
 ]
@@ -52,7 +52,8 @@ watch(()=>JSON.stringify(choice), async (body,_,cleanup)=>{
         </select>
       </label>
     </div>
-    <p v-if="system">登录管理器和显示输出用于核对当前主机，不切换登录服务。需要唯一已解锁的本地 X11 用户、单屏及该用户的 RustDesk 捕获进程。网页连接时在原桌面确认。</p>
+    <p v-if="system && choice.manager==='lightdm-auto'">需预装 LightDM、所选 X11 桌面及显示驱动，并配置 RustDesk 服务及键鼠权限。保存后在远程桌面单独开启。重启将自动登录无 sudo 权限的 hdm-seat，主机控制台可直接操作此桌面。</p>
+    <p v-else-if="system">登录管理器和显示输出用于核对当前主机，不切换登录服务。需要唯一已解锁的本地 X11 用户、单屏及该用户的 RustDesk 捕获进程。网页连接时在原桌面确认。</p>
     <p v-else-if="choice.access==='rdp'">请选择外部服务提供、X11、不启用登录管理器、保持当前输出。使用已配置的 xrdp 和原生客户端，可能创建单独会话。</p>
     <p v-else-if="choice.access==='vnc'">请选择外部服务提供、沿用外部 VNC、不启用登录管理器、保持当前输出。保留原服务的认证要求。</p>
     <p v-else-if="choice.mode">独立会话无需登录管理器，可选 TigerVNC 或 Xvfb。实验性嵌套 Wayland 需要 GNOME Shell 支持嵌套或 XFCE 4.20+ 与 labwc。</p>

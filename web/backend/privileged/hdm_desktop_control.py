@@ -65,7 +65,9 @@ def control(args, io, error):
                 "--unit=hdm-host-plan.service","--","/usr/local/lib/hdm-web/hdm_host_plan.py",action],
                 capture_output=True,text=True,timeout=28)
             if job.returncode:
-                reason={"drift":"启动文件已被其他程序修改，拒绝覆盖。","unchanged":"启动配置无需更改。",
+                reason={"manager":"请先安装所选登录管理器。","desktop":"未安装所选桌面的 X11 会话。",
+                        "pam":"缺少 LightDM 自动登录 PAM 配置。","account":"专用账户冲突或无法验证无 sudo 权限。",
+                        "dummy":"请先安装 xserver-xorg-video-dummy。","drift":"启动文件已被其他程序修改，拒绝覆盖。","unchanged":"启动配置无需更改。",
                         "custom":"发现自定义配置，拒绝覆盖。"}.get(job.stdout.strip(),"请检查登录管理器、驱动、显示器和备份状态。")
                 raise error(reason,409)
             return current
@@ -77,6 +79,8 @@ def control(args, io, error):
             return selected
         if action!="start" or selected["access"]=="vnc" or selected!=current:
             raise error("尚未选择或配置已变化，请重新确认。",409)
+        if selected["manager"]=="lightdm-auto" and not (CONTROL/"boot-backup.json").is_file():
+            raise error("请先应用启动配置，再重启主机进入专用桌面。",409)
         display="-"
         if selected["access"]=="web":
             display=next((f":{n}" for n in range(90,120) if not Path(f"/tmp/.X11-unix/X{n}").exists()

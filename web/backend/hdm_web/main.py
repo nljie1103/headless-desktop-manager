@@ -435,7 +435,7 @@ def desktop_controller():
 class DesktopProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["virtual","system"]
-    manager: Literal["gdm3","lightdm","sddm","none","keep"]
+    manager: Literal["gdm3","lightdm","lightdm-auto","sddm","none","keep"]
     output: Literal["physical","dummy","vkms","xvfb","tigervnc","keep"]
     access: Literal["web","web-rustdesk","vnc","rdp"]
     desktop: Literal["gnome", "xfce", "mate", "kde", "external"]

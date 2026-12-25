@@ -4,7 +4,7 @@ VALUES = {
     "mode": ("virtual","system"),
     "desktop": ("xfce","gnome","mate","kde","external"),
     "protocol": ("xorg","wayland","vnc"),
-    "manager": ("none","keep","gdm3","lightdm","sddm"),
+    "manager": ("none","keep","gdm3","lightdm","lightdm-auto","sddm"),
     "output": ("tigervnc","xvfb","keep","physical","dummy","vkms"),
     "access": ("web","web-rustdesk","vnc","rdp"),
 }

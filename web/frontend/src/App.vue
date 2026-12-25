@@ -628,7 +628,7 @@ async function readChoice(autoConnect=false) {
       return
     }
     if(result.setup?.state==='failed'){
-      const reasons:Json={seat:'需要一个已解锁的本地图形用户会话。',protocol:'系统共享需要 X11，会话协议不匹配。',manager:'当前登录管理器与所选项不符。',display:'无法核对活动显示编号。',capture:'无法核实同屏。请核对桌面、单屏输出和当前用户的 RustDesk 捕获进程。',rustdesk:'请先安装并启动 RustDesk 本机服务。',rdp:'请检查已安装的 xrdp 服务及配置。',locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
+      const reasons:Json={account:'未进入已授权的 hdm-seat 专用桌面，请检查自动登录配置并重启。',seat:'需要一个已解锁的本地图形用户会话。',protocol:'系统共享需要 X11，会话协议不匹配。',manager:'当前登录管理器与所选项不符。',display:'无法核对活动显示编号。',capture:'无法核实同屏。请核对桌面、单屏输出和当前用户的 RustDesk 捕获进程。',rustdesk:'请先安装并启动 RustDesk 本机服务。',rdp:'请检查已安装的 xrdp 服务及配置。',locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
       setupError.value=reasons[result.setup.stage] || '桌面准备失败，请检查系统服务日志。'
     } else if(result.setup?.state==='starting'){
       setupTimer=setTimeout(()=>void readChoice(true),2000)
@@ -641,10 +641,12 @@ async function manageDesktop(operation:string,choice:Json=desktopChoice.value){
   if(setupPending.value) return
   const {mode,desktop,protocol,manager,output,access}=choice
   const system=mode==='system'
-  if(operation==='prepare' && !confirm('下次启动将应用登录管理器 '+manager+' 和输出 '+output+'。none 会关闭图形登录，显示配置错误可能导致黑屏。请确保有 SSH 恢复通道。确认备份并写入？')) return
+  const unattended=system && manager==='lightdm-auto'
+  if(operation==='prepare' && unattended && !confirm('开启无人值守？将创建无 sudo 权限的 hdm-seat，设为图形启动并通过 LightDM 开机自动登录，应用显示输出 '+output+'。物理或云控制台可直接操作桌面，已登录 HDM 的用户可免原桌面确认。请确保有 SSH 恢复通道。')) return
+  if(operation==='prepare' && !unattended && !confirm('下次启动将应用登录管理器 '+manager+' 和输出 '+output+'。none 会关闭图形登录，显示配置错误可能导致黑屏。请确保有 SSH 恢复通道。确认备份并写入？')) return
   if(operation==='restore' && !confirm('恢复原登录管理器和显示输出配置，下次启动生效。继续？')) return
   if(operation==='stop' && !confirm(system?'仅停止网页共享，保留系统桌面与 RustDesk。确定继续？':'停止将关闭独立桌面中的所有程序。请先保存工作。确认停止？')) return
-  const prompt=system?'将检查本机登录会话和 RustDesk，按需安装屏幕共享组件。请在原桌面确认访问请求。继续？':
+  const prompt=unattended?'核验专用桌面和 RustDesk 后允许网页直接操作同一屏幕，继续？':system?'将检查本机登录会话和 RustDesk，按需安装屏幕共享组件。请在原桌面确认访问请求。继续？':
     access==='rdp'?'启动已配置的 xrdp 服务？服务会按主机配置监听网络，HDM 不会修改防火墙。':
     '确定安装 '+desktop.toUpperCase()+' / '+protocol+' / '+output+' 所需组件并开启独立网页桌面？'
   if(operation==='start' && !confirm(prompt)) return
@@ -1322,14 +1324,15 @@ function selectPage(id: Page) {
               <div class="desktop-capability-actions">
                 <el-button @click="selectPage('desktop-env')">更改桌面配置</el-button>
                 <template v-if="desktopChoice.mode==='system' && !desktopChoice.ready && !deskStarting">
-                  <el-button v-if="desktopChoice.backup" @click="manageDesktop('restore')">恢复启动配置（下次启动生效）</el-button>
-                  <el-button v-else-if="desktopChoice.manager!=='keep' || desktopChoice.output!=='keep'" @click="manageDesktop('prepare')">应用登录与输出到下次启动</el-button>
+                  <el-button v-if="desktopChoice.backup" @click="manageDesktop('restore')">{{ desktopChoice.manager==='lightdm-auto'?'关闭无人值守并恢复启动配置':'恢复启动配置（下次启动生效）' }}</el-button>
+                  <el-button v-else-if="desktopChoice.manager!=='keep' || desktopChoice.output!=='keep'" @click="manageDesktop('prepare')">{{ desktopChoice.manager==='lightdm-auto'?'开启无人值守（下次启动生效）':'应用登录与输出到下次启动' }}</el-button>
                 </template>
                 <el-button v-if="desktopChoice.ready" type="danger" plain @click="manageDesktop('stop')">{{ desktopChoice.mode==='system'?'结束网页共享':'停止网页桌面' }}</el-button>
               </div>
               <p v-if="desktopChoice.mode==='system'" class="desktop-security-note">
                 {{ desktopChoice.identity?.display ? '已绑定会话 '+desktopChoice.identity.session+' · DISPLAY '+desktopChoice.identity.display+'。' : '' }}
-                请在原桌面接受共享请求。锁屏、切换用户或捕获进程退出会终止共享。
+                <span v-if="desktopChoice.manager==='lightdm-auto'">{{ desktopChoice.backup?'已配置自动登录。首次应用后请重启主机，进入 hdm-seat 专用桌面后开启同屏，无需原桌面确认。':'请先开启无人值守，再重启主机。关闭后也需重启，专用账户和数据会保留。' }}</span>
+                <span v-else>请在原桌面接受共享请求。</span>锁屏、切换用户或捕获进程退出会终止共享。
               </p>
               <div ref="desktopStage" class="desktop-stage">
                 <div class="desktop-toolbar">

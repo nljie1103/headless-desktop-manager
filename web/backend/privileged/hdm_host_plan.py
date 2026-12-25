@@ -3,6 +3,8 @@
 import json
 import os
 import stat
+import pwd
+import grp
 import subprocess
 import sys
 import tempfile
@@ -11,6 +13,8 @@ from pathlib import Path
 ROOT = Path("/var/lib/hdm-desktop-control")
 BACKUP = ROOT/"boot-backup.json"
 FILES = {
+    "auto": Path("/etc/lightdm/lightdm.conf.d/90-hdm-autologin.conf"),
+    "target": Path("/etc/systemd/system/default.target"),
     "manager": Path("/etc/X11/default-display-manager"),
     "unit": Path("/etc/systemd/system/display-manager.service"),
     "dummy": Path("/etc/X11/xorg.conf.d/20-hdm-dummy.conf"),
@@ -36,12 +40,14 @@ def snapshot(key):
     except FileNotFoundError:
         return None
     require(not st.st_uid,"ownership")
-    if key=="unit":
+    if key in ("unit","target"):
         require(stat.S_ISLNK(st.st_mode),"manager")
-        require(path.name=="display-manager.service","manager")
+        require(path.name in ("display-manager.service","default.target"),"manager")
         return os.readlink(path)
     require(stat.S_ISREG(st.st_mode) and st.st_size<65536 and not st.st_mode & 0o022,"ownership")
     text=path.read_text()
+    if key=="auto":
+        require(text.startswith("# Managed by HDM\n"),"custom")
     if key=="dummy":
         require("Managed by HDM" in text,"custom")
     if key=="vkms":
@@ -64,10 +70,50 @@ def replace(path, value, link=False, private=False):
         stage.replace(path)
 
 
+def dedicated_user():
+    marker=ROOT/"seat-uid"
+    name="hdm-seat"
+    try:
+        account=pwd.getpwnam(name)
+    except KeyError:
+        require(not marker.exists() and not os.path.lexists("/home/hdm-seat"),"account")
+        subprocess.run(["/usr/sbin/useradd","-m","-U","-d","/home/hdm-seat","-s","/bin/bash",
+                        "-c","HDM dedicated desktop",name],check=True,timeout=8)
+        account=pwd.getpwnam(name)
+        replace(marker,str(account.pw_uid),private=True)
+    require(marker.is_file() and str(account.pw_uid)==marker.read_text() and
+            1000<=account.pw_uid<65534 and account.pw_dir=="/home/hdm-seat" and
+            grp.getgrgid(account.pw_gid).gr_name==name and
+            set(os.getgrouplist(name,account.pw_gid))=={account.pw_gid},"account")
+    policy=subprocess.run(["/usr/bin/sudo","-n","-l","-U",name],capture_output=True,text=True,
+                          env={"LC_ALL":"C","PATH":"/usr/bin:/bin"},timeout=4)
+    require(policy.returncode==1 and "not allowed to run sudo" in policy.stdout+policy.stderr,"account")
+
+
+def auto_config(desktop):
+    sessions={"xfce":("xfce",),"mate":("mate",),"gnome":("gnome-xorg","gnome","ubuntu-xorg"),
+              "kde":("plasmax11","plasma")}
+    session=next((s for s in sessions[desktop] if (Path("/usr/share/xsessions")/(s+".desktop")).is_file()),None)
+    require(session,"desktop")
+    require(Path("/etc/pam.d/lightdm-autologin").is_file(),"pam")
+    for path in [Path("/etc/lightdm/lightdm.conf"),*Path("/etc/lightdm/lightdm.conf.d").glob("*.conf")]:
+        if path.exists() and path!=FILES["auto"]:
+            require(not any(line.strip().startswith(("autologin-user","autologin-session"))
+                            for line in path.read_text().splitlines()),"custom")
+    return ("# Managed by HDM\n[Seat:seat0]\nautologin-user=hdm-seat\nautologin-user-timeout=0\n"
+            f"autologin-session={session}\nuser-session={session}\n")
+
+
 def plan(profile):
     manager=profile["manager"]
     output=profile["output"]
     changes={}
+    if manager=="lightdm-auto":
+        require(profile["protocol"]=="xorg" and profile["access"]=="web-rustdesk","profile")
+        require(not os.path.lexists(FILES["auto"]),"custom")
+        changes["auto"]=auto_config(profile["desktop"])
+        changes["target"]=str(Path("/lib/systemd/system/graphical.target").resolve(strict=True))
+        manager="lightdm"
     if manager=="none":
         changes["unit"]="/dev/null"
         changes["manager"]=None
@@ -105,14 +151,16 @@ def apply(operation,profile):
         after=plan(profile)
         before={k:snapshot(k) for k in after}
         require(after!=before,"unchanged")
+        if "auto" in after:
+            dedicated_user()
         replace(BACKUP,json.dumps({"before":before,"after":after}),private=True)
     try:
         for key,value in after.items():
-            replace(FILES[key],value,key=="unit")
+            replace(FILES[key],value,key in ("unit","target"))
         subprocess.run(["/usr/bin/systemctl","daemon-reload"],timeout=12,check=True)
     except Exception:
         for key,value in before.items():
-            replace(FILES[key],value,key=="unit")
+            replace(FILES[key],value,key in ("unit","target"))
         if operation=="prepare":
             BACKUP.unlink()
         raise

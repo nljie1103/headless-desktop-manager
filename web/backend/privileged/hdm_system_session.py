@@ -50,6 +50,13 @@ def seat(profile):
     name=pwd.getpwuid(uid).pw_name
     check(re.fullmatch("[a-z_][a-z0-9_-]*",name),"seat")
     manager=profile["manager"]
+    if manager=="lightdm-auto":
+        check(name=="hdm-seat" and info.get("Seat")=="seat0" and
+              (ROOT/"seat-uid").read_text()==str(uid),"account")
+        record=json.loads((ROOT/"boot-backup.json").read_text())
+        check("auto" in record["after"] and record["after"]["auto"]==
+              Path("/etc/lightdm/lightdm.conf.d/90-hdm-autologin.conf").read_text(),"account")
+        manager="lightdm"
     if manager!="keep":
         dm=run("/usr/bin/systemctl","show","--property=Id","--value","display-manager.service")
         dm=MANAGERS.get(dm.removesuffix(".service"),"unknown")
@@ -109,7 +116,14 @@ def check_output(output):
            and not connector.lower().startswith("virtual")),"output")
 
 
-def export(display,desktop,output):
+def query_required(manager):
+    if manager!="lightdm-auto":
+        return "1"
+    check(pwd.getpwuid(os.getuid()).pw_name=="hdm-seat","account")
+    return "0"
+
+
+def export(display,desktop,output,manager):
     check(os.getuid()!=0 and os.getenv("DISPLAY","").split(".")[0]==display,"display")
     check(os.environ.get("XDG_SESSION_TYPE","x11")=="x11","protocol")
     names=os.environ.get("XDG_CURRENT_DESKTOP","").lower().split(":")
@@ -119,7 +133,7 @@ def export(display,desktop,output):
     sock=BASE/"user/rfb.sock"
     process=subprocess.Popen(["/usr/bin/X0tigervnc","-display",display,"-localhost","-rfbport","-1",
                               "-rfbunixpath",str(sock),"-rfbunixmode","0660","-SecurityTypes","None",
-                              "-QueryConnect","1","-QueryConnectTimeout","30","-AlwaysShared","1","-AcceptKeyEvents","1","-AcceptPointerEvents","1"])
+                              "-QueryConnect",query_required(manager),"-QueryConnectTimeout","30","-AlwaysShared","1","-AcceptKeyEvents","1","-AcceptPointerEvents","1"])
     try:
         while process.poll() is None:
             rustdesk_display(display)
@@ -145,7 +159,7 @@ def supervise():
     userctl=["/usr/bin/systemctl","--user",bus]
     try:
         run("/usr/bin/systemd-run","--user",bus,"--collect","--quiet","--unit="+USER_UNIT,
-            "--property=Type=exec","--",BINARY,"export",display,profile["desktop"],profile["output"])
+            "--property=Type=exec","--",BINARY,"export",display,profile["desktop"],profile["output"],profile["manager"])
         for _ in range(60):
             if (directory/"rfb.sock").is_socket():
                 break
@@ -166,7 +180,7 @@ def supervise():
 
 if __name__=="__main__":
     signal.signal(signal.SIGTERM,lambda *_: sys.exit(0))
-    if sys.argv[1:2]==["export"] and len(sys.argv)==5:
+    if sys.argv[1:2]==["export"] and len(sys.argv)==6:
         export(*sys.argv[2:])
     elif len(sys.argv)==1 and os.getuid()==0:
         try:

@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.11-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.12-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -128,3 +128,11 @@ Web 控制台提供用户名/密码登录、系统状态、诊断、软件清单
 - 系统同屏要求已登录且未锁定的单屏 X11 会话和正在运行的 RustDesk 服务。网页连接需在原桌面确认，无法核实同屏时拒绝共享。锁屏或切换会话会结束共享。
 - 独立网页桌面新增 Xvfb 输出和 Plasma 的 X11 会话。已有 VNC 和原生 RDP 需要预先配置，RDP 使用外部客户端。
 - 可单独确认将已安装的登录管理器和显示输出配置写入下次启动，并可恢复备份。保存选择和启动共享均不会自动重启主机。
+
+## 无人值守系统桌面
+
+先安装 LightDM、所选 X11 桌面、显示驱动，配置 RustDesk 服务开机运行及无人值守访问和键鼠权限。无物理屏幕可安装 xserver-xorg-video-dummy 并选择 Xorg Dummy。请保留 SSH 恢复通道。
+
+在系统桌面选择 Xorg、LightDM 无人值守、网页 + RustDesk 同屏，保存后点击「开启无人值守」并确认。重启后 LightDM 自动登录 hdm-seat，登录网页点击开启同屏。仅当该用户的 RustDesk 捕获进程和网页使用同一活动 X11 单屏时允许免确认共享。锁屏或切换用户中止共享，未禁用系统锁屏。能访问物理或云控制台的人也能直接操作该桌面。
+
+结束共享后可关闭无人值守并重启。原有启动配置恢复，专用账户和文件保留。
