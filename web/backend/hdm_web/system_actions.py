@@ -47,6 +47,8 @@ def _call(arguments: list[str], timeout: int = 30, data=None) -> dict[str, Any]:
             code = detail.get("code") if isinstance(detail, dict) else None
         except (json.JSONDecodeError, TypeError):
             message, code = None, None
+        if not message and ("sudo:" in result.stderr or "Unsupported operation" in result.stderr):
+            message="无法调用对应的系统代理，请在主机执行 sudo hdm --sync-web 后刷新页面。"
         raise SystemActionError(
             message if isinstance(message, str) else "受限系统操作失败。",
             code if isinstance(code, int) and 400 <= code <= 599 else 503,

@@ -57,7 +57,7 @@ def parse_desktop(path: pathlib.Path, root: pathlib.Path):
             continue
         if section == "Desktop Entry" and "=" in line:
             key, value = line.split("=", 1)
-            if key in {"Type", "Name", "Comment", "Icon", "Categories", "NoDisplay", "Hidden"}:
+            if key in {"Type", "Name", "Name[zh_CN]", "Comment", "Comment[zh_CN]", "Icon", "Categories", "NoDisplay", "Hidden"}:
                 values[key] = value.strip()
     if values.get("Type") != "Application" or not values.get("Name"):
         return None
@@ -69,9 +69,9 @@ def parse_desktop(path: pathlib.Path, root: pathlib.Path):
         return None
     return {
         "id": f"{root.relative_to('/').as_posix()}/{desktop_id}",
-        "name": values["Name"][:160],
-        "description": values.get("Comment", "")[:240],
-        "icon": values.get("Icon", "")[:160],
+        "name": (values.get("Name[zh_CN]") or values["Name"])[:160],
+        "description": (values.get("Comment[zh_CN]") or values.get("Comment", ""))[:240],
+        "icon": pathlib.Path(values.get("Icon", "")).name[:160],
         "categories": [item for item in values.get("Categories", "").split(";") if item][:12],
     }
 
@@ -106,8 +106,18 @@ def attach_packages(apps):
                               errors="replace",timeout=6,check=False)
     except (OSError,subprocess.TimeoutExpired):
         return
+    try:
+        native=subprocess.check_output(["dpkg","--print-architecture"],text=True,timeout=3).strip()
+    except (OSError,subprocess.SubprocessError):
+        native=""
     for line in result.stdout.splitlines():
         owner,_,path=line.partition(": ")
+        if ":" in owner:
+            # Do not map a foreign-architecture desktop file to a native package.
+            name, _, arch = owner.partition(":")
+            if arch != native:
+                continue
+            owner = name
         if path in by_path and re.fullmatch(r"[a-z0-9][a-z0-9+.-]{0,127}",owner):
             by_path[path]["package"]=owner
 

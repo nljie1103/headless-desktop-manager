@@ -119,6 +119,13 @@ def installed(package:str)->bool:
     return result.returncode==0 and result.stdout.strip()=="installed"
 
 def is_protected(package:str)->bool:
+    # These optional applications have desktop-prefixed names. The simulated
+    # removal must still affect exactly one package, including for this list.
+    if package in {"gnome-calculator","gnome-calendar","gnome-clocks","gnome-maps","gnome-weather",
+                   "gnome-characters","gnome-contacts","gnome-sudoku","gnome-mines","gnome-mahjongg",
+                   "gnome-text-editor","gnome-disk-utility","gnome-system-monitor","xfce4-screenshooter",
+                   "xfce4-dict","xfce4-taskmanager","xfce4-notes","mate-calc","mate-utils"}:
+        return False
     return package in PROTECTED_EXACT or any(package.startswith(prefix) for prefix in PROTECTED_PREFIXES)
 
 def with_plan_hash(plan:dict)->dict:
@@ -137,7 +144,7 @@ def build_plan(action:str,package:str)->dict:
                                "changes":{"install":[],"remove":[]},"message":f"{package} 已经安装，无需重复操作。"})
     if action=="remove" and not present: raise ActionError(f"{package} 当前未安装，无法卸载。",409)
     if action=="remove" and is_protected(package): raise ActionError(f"{package} 属于 HDM 保护的基础系统组件，禁止从 Web 软件中心卸载。",403)
-    command=[APT_GET,"--print-uris","--yes",action]
+    command=[APT_GET, "--simulate" if action=="remove" else "--print-uris", "--yes",action]
     if action=="install": command.append("--no-install-recommends")
     command.extend(["--",package]); result=run_fixed(command,timeout=120)
     if result.returncode!=0:

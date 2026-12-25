@@ -40,7 +40,7 @@ class SystemAgentPolicyTests(unittest.TestCase):
     def test_web_online_update_installs_new_agent_after_switching_to_new_release(self):
         entry = (ROOT / "hdm.sh").read_text()
         self.assertIn('printenv HDM_UPDATE_LOCK_HELD', entry)
-        self.assertIn('bash "$HDM_ROOT/web/install-system-agent.sh" hdm-web', entry)
+        self.assertIn('systemd-run --quiet --pipe --wait --collect -- /usr/bin/bash "$HDM_ROOT/web/install-system-agent.sh" hdm-web', entry)
 
     def test_privileged_helper_has_no_caller_selected_command_or_shell(self):
         helper = (ROOT / "web/backend/privileged/hdm-web-system").read_text()

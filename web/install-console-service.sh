@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$ROOT"
 [[ $EUID -eq 0 ]] || { echo "请使用 sudo 运行。" >&2; exit 1; }
 [[ -f $ROOT/web/backend/requirements.txt && -f $ROOT/web/frontend/package.json ]] || {
@@ -12,6 +12,9 @@ command -v systemctl >/dev/null || { echo "需要 systemd 系统。" >&2; exit 1
 command -v apt-get >/dev/null || { echo "当前安装器仅支持 Debian/Ubuntu 的 apt 软件包管理。" >&2; exit 1; }
 
 missing=()
+if ! /usr/bin/python3 -I -c 'import tomllib' 2>/dev/null && ! /usr/bin/python3 -I -c 'import tomli' 2>/dev/null; then
+  missing+=(python3-tomli)
+fi
 venv_probe=$(mktemp -d /tmp/hdm-venv-probe.XXXXXX)
 if ! python3 -m venv "$venv_probe/test" >/dev/null 2>&1; then missing+=(python3-venv); fi
 rm -rf -- "$venv_probe"
@@ -19,7 +22,7 @@ command -v visudo >/dev/null 2>&1 || missing+=(sudo)
 dpkg-query -W -f='${Status}' novnc 2>/dev/null | grep -q 'install ok installed' || missing+=(novnc)
 need_frontend_build=0
 need_nodesource=0
-if [[ ! -s $ROOT/web/frontend/dist/index.html ]]; then
+if [[ ! -s $ROOT/web/frontend/dist/index.html ]] || ! grep -Fq "name=\"hdm-version\" content=\"$(cat "$ROOT/VERSION")\"" "$ROOT/web/frontend/dist/index.html"; then
   need_frontend_build=1
   command -v runuser >/dev/null 2>&1 || missing+=(util-linux)
   node_major_probe=0
@@ -36,7 +39,7 @@ fi
 if (("${#missing[@]}" > 0)); then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install -y python3-venv sudo novnc util-linux
+  apt-get install -y python3-venv sudo novnc util-linux "${missing[@]}"
   if ((need_nodesource)); then apt-get install -y ca-certificates curl gnupg; fi
 fi
 
@@ -78,7 +81,7 @@ if ((need_frontend_build)); then
   cp -a "$ROOT/web/frontend/." "$BUILD_DIR/"
   chown -R hdm-web:hdm-web "$BUILD_DIR"
   runuser -u hdm-web -- env HOME=/var/lib/hdm-web npm --prefix "$BUILD_DIR" ci --no-audit --no-fund
-  runuser -u hdm-web -- env HOME=/var/lib/hdm-web npm --prefix "$BUILD_DIR" run build
+  runuser -u hdm-web -- env HOME=/var/lib/hdm-web HDM_BUILD_VERSION="$(cat "$ROOT/VERSION")" npm --prefix "$BUILD_DIR" run build
   [[ -s $BUILD_DIR/dist/index.html ]] || { echo "Web Console 前端构建未生成 dist/index.html。" >&2; exit 1; }
   if [[ -e $ROOT/web/frontend/dist || -L $ROOT/web/frontend/dist ]]; then
     [[ -d $ROOT/web/frontend/dist && ! -L $ROOT/web/frontend/dist && $(stat -c '%u' "$ROOT/web/frontend/dist") == 0 ]] || {
@@ -113,10 +116,19 @@ chmod 0700 /var/lib/hdm /var/log/hdm
 
 VENV=/opt/hdm/web-venv
 [[ ! -L $VENV ]] || { echo "Web Python virtualenv path must not be a symlink." >&2; exit 1; }
+# hdm_init sets 0077 for secrets. Public package files and directories
+# created by pip must also be readable by the non-root Web service.
+(
+umask 022
 if [[ ! -x $VENV/bin/python ]]; then
   python3 -m venv "$VENV"
 fi
 "$VENV/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check --no-warn-script-location -r "$ROOT/web/backend/requirements.txt"
+)
+runuser -u hdm-web -- "$VENV/bin/python" -I -c 'import fastapi, uvicorn' || {
+  echo "hdm-web 无法加载 Web 运行环境，请检查 /opt/hdm/web-venv 的目录权限。" >&2
+  exit 1
+}
 
 env_created=0
 if [[ -e /etc/hdm/web-console.env || -L /etc/hdm/web-console.env ]]; then
@@ -347,26 +359,7 @@ if [[ $setup_complete == 1 ]]; then
   [[ $port =~ ^[0-9]{1,5}$ ]] || port=8765
   [[ -n $host ]] || host=127.0.0.1
   [[ $host == 0.0.0.0 ]] && host=127.0.0.1
-  healthy=0
-  for _ in {1..40}; do
-    if /usr/bin/python3 - "$host" "$port" "$base_path" <<'PY'
-import json, sys, urllib.request
-try:
-    url=f"http://{sys.argv[1]}:{sys.argv[2]}{sys.argv[3]}/api/v1/health"
-    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=2) as r:
-        data=json.loads(r.read(4096))
-        raise SystemExit(0 if r.status == 200 and data.get("service") == "hdm-web-api" else 1)
-except Exception:
-    raise SystemExit(1)
-PY
-    then
-      healthy=1
-      break
-    fi
-    sleep 0.5
-  done
-  if [[ $healthy != 1 ]]; then
+  if ! /usr/bin/python3 -I "$ROOT/web/verify_console.py"; then
     systemctl --no-pager --full status hdm-web.service || true
     journalctl -u hdm-web.service -n 60 --no-pager || true
     echo "HDM Web 服务未通过健康检查。" >&2

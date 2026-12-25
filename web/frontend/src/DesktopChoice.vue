@@ -64,6 +64,14 @@ watch(()=>JSON.stringify(selected.value), async (body,_,cleanup)=>{
   }catch{if(active) issues.value=['无法检查兼容性，请刷新后重试。']}
   finally{if(active) checking.value=false}
 },{immediate:true})
+const detected=computed<Choice>(()=>props.inventory?.detected || {})
+const detectedText=computed(()=>fields.filter(f=>detected.value[f.key]).map(f=>f.options[detected.value[f.key]]).join(' · '))
+function useDetected(){
+  for(const f of fields){
+    const key=detected.value[f.key]
+    if(!choice[f.key] && key && f.options[key] && !conflict(f.key,key)) choice[f.key]=key
+  }
+}
 const opened=ref('')
 function leave(event:FocusEvent){
   if(!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node|null)) opened.value=''
@@ -84,7 +92,8 @@ function status(key:string){
 function options(field:typeof fields[number]){
   const installed=props.inventory?.graphics?.installed||{}
   return Object.entries(field.options).filter(([key])=>!(system.value && ['xvfb','tigervnc'].includes(key)))
-    .sort(([a],[b])=>Number(!!installed[b])-Number(!!installed[a]))
+    .sort(([a],[b])=>Number(detected.value[field.key]===b)-Number(detected.value[field.key]===a)
+      || Number(!!installed[b])-Number(!!installed[a]))
 }
 function choose(field:string,key:string){
   choice[field]=key
@@ -103,6 +112,10 @@ function choose(field:string,key:string){
       <span>已连接 {{ inventory.graphics.connected.join('，') || '无' }}</span>
       <span>登录管理器 {{inventory.display_manager?.service || '未识别'}}</span>
     </div>
+    <p v-if="system && detectedText">主机识别结果　{{detectedText}}
+      <el-button size="small" :disabled="locked" @click="useDetected">填入兼容的空白项</el-button>
+    </p>
+    <p v-if="system && inventory?.graphics?.cards?.length && !inventory.graphics.connected.length">内核已识别 DRM 显卡，未发现已连接的显示器。已有可用 X11 屏幕时可保持当前输出，无头主机也可选择 Dummy 或 VKMS。</p>
     <div class="options" @keydown.esc="opened=''">
       <div v-for="f in fields" :key="f.key" class="pick" @focusout="leave($event)">
         <label>{{f.title}}</label>
@@ -112,8 +125,8 @@ function choose(field:string,key:string){
         <div v-if="opened===f.key" class="pick-menu">
           <button type="button" @click="choose(f.key,'')">清空选择</button>
           <button v-for="[key,title] in options(f)" :key="key" type="button" :data-option="key" :disabled="!!conflict(f.key,key)" @click="choose(f.key,key)">
-            <span>{{title}}<em>{{status(key)}}</em></span>
-            <small>{{conflict(f.key,key) || tips[key]}}</small>
+            <span>{{title}}<em>{{detected[f.key]===key?'已识别 · ':''}}{{status(key)}}</em></span>
+            <small>{{tips[key]}}</small><small v-if="conflict(f.key,key)">{{conflict(f.key,key)}}</small>
           </button>
         </div>
       </div>

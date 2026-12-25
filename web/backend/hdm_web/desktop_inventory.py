@@ -9,7 +9,7 @@ ENVIRONMENTS = {
     "GNOME": ("gnome-shell", "gnome-session", "ubuntu-desktop"),
     "KDE Plasma": ("plasma-desktop", "plasma-workspace", "kde-plasma-desktop"),
     "XFCE": ("xfce4-session", "xfce4-panel", "xfce4"),
-    "MATE": ("mate-session", "mate-panel", "mate-desktop-environment", "mate-desktop-environment-core"),
+    "MATE": ("mate-session-manager", "mate-session", "mate-panel", "mate-desktop-environment", "mate-desktop-environment-core"),
     "Cinnamon": ("cinnamon-session", "cinnamon-core", "cinnamon-desktop-environment"),
     "LXQt": ("lxqt-session", "lxqt", "lxqt-core"),
     "Budgie": ("budgie-desktop", "ubuntu-budgie-desktop"),
@@ -110,7 +110,7 @@ def _active_graphical_sessions() -> dict[str, Any]:
                 "/usr/bin/loginctl", "show-session", session_id,
                 "--property=Name", "--property=Type", "--property=Class",
                 "--property=State", "--property=Active", "--property=Remote",
-                "--property=Display", "--property=Seat", "--property=Service",
+                "--property=Display", "--property=Seat", "--property=Service", "--property=Desktop",
             ], timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             continue
@@ -130,6 +130,7 @@ def _active_graphical_sessions() -> dict[str, Any]:
             "display": props.get("Display", ""),
             "seat": props.get("Seat", ""),
             "service": props.get("Service", ""),
+            "desktop": props.get("Desktop", ""),
         })
     return {
         "available": True,
@@ -176,13 +177,39 @@ def graphics_inventory(packages, sessions, environments, drm=Path("/sys/class/dr
     vkms=Path("/sys/module/vkms").is_dir() or any(c["driver"]=="vkms" for c in cards)
     installed={e["name"].split()[0].lower():e["installed"] for e in environments}
     installed.update({m:m in packages for m in ("gdm3","lightdm","sddm","rustdesk")})
+    virtual_cards={c["name"] for c in cards if c["driver"] in {"vkms","virtio_gpu","evdi","vmwgfx","qxl"}}
     installed.update(xorg="xserver-xorg-core" in packages,wayland=bool(sessions.get("Wayland")),
-                     physical=any("virtual" not in x.lower() for x in outputs),vkms=vkms,
+                     physical=any("virtual" not in x.lower() and x.split("-",1)[0] not in virtual_cards for x in outputs),vkms=vkms,
                      dummy="xserver-xorg-video-dummy" in packages or Path("/usr/lib/xorg/modules/drivers/dummy_drv.so").is_file(),
                      xvfb="xvfb" in packages,tigervnc="tigervnc-standalone-server" in packages,
                      web="tigervnc-scraping-server" in packages,rdp="xrdp" in packages)
     installed["web-rustdesk"]=installed["web"] and installed["rustdesk"]
     return {"cards":cards,"connected":outputs,"installed":installed}
+
+
+def detected_values(active, manager, graphics):
+    result = {}
+    service=manager.get("service","")
+    if manager.get("state")=="active" and service in {"lightdm","gdm","gdm3","sddm"}:
+        result["manager"]="gdm3" if service=="gdm" else service
+    local=[s for s in active.get("items",[]) if s.get("active") and not s.get("remote") and s.get("seat")]
+    if len(local)==1:
+        session=local[0]
+        name=session.get("desktop","").lower()
+        for key,aliases in {"gnome":("gnome","ubuntu"),"xfce":("xfce","xubuntu"),
+                            "mate":("mate",),"kde":("plasma","kde")}.items():
+            if any(name==a or name.startswith((a+"-",a+":")) for a in aliases):
+                result["desktop"]=key
+        if session.get("protocol") in ("Xorg","Wayland"):
+            result["protocol"]=session["protocol"].lower()
+    installed=graphics["installed"]
+    if len(graphics["connected"])==1 and installed["physical"]:
+        result["output"]="physical"
+    elif len(graphics["connected"])==1 and installed["vkms"]:
+        card=graphics["connected"][0].split("-",1)[0]
+        if any(c["name"]==card and c["driver"]=="vkms" for c in graphics["cards"]):
+            result["output"]="vkms"
+    return result
 
 
 def detect_desktop_environment() -> dict[str, Any]:
@@ -198,17 +225,20 @@ def detect_desktop_environment() -> dict[str, Any]:
         })
     sessions = {name: _sessions(path, name) for name, path in SESSION_DIRS.items()}
     active = _active_graphical_sessions()
+    manager = _display_manager()
+    graphics = graphics_inventory(packages,sessions,environments)
     return {
         "schema": 1,
         "environments": environments,
-        "graphics":graphics_inventory(packages,sessions,environments),
+        "graphics":graphics,
+        "detected":detected_values(active,manager,graphics),
         "sessions": sessions,
         "active_graphical_sessions": active,
-        "display_manager": _display_manager(),
+        "display_manager": manager,
         "capabilities": {
             "install": False,
             "switch": False,
             "uninstall": False,
-            "reason": "安装、切换和卸载将在具备任务记录、权限隔离、兼容性预检及回滚机制后开放。",
+            "reason": "此清单只读。安装与切换由全机桌面配置负责，卸载使用软件中心。",
         },
     }

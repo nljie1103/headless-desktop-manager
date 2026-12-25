@@ -13,7 +13,7 @@ mapfile -t sessions < <(loginctl list-sessions --no-legend | awk '{print $1}')
 users=()
 for sid in "${sessions[@]}"; do
   props=$(loginctl show-session "$sid" -p Active -p Remote -p Class -p Type -p Name 2>/dev/null) || continue
-  grep -qx Active=yes <<<"$props" && grep -qx Remote=no <<<"$props" && grep -qx Class=user <<<"$props" && grep -Eq '^Type=(x11|wayland)$' <<<"$props" || continue
+  grep -qx Active=yes <<<"$props" && grep -qx Remote=no <<<"$props" && grep -Eq '^Class=(user|user-early)$' <<<"$props" && grep -Eq '^Type=(x11|wayland)$' <<<"$props" || continue
   users+=("$(sed -n 's/^Name=//p' <<<"$props")")
 done
 if ((${#users[@]}==1)); then export SUDO_USER="${users[0]}"; fi
@@ -24,6 +24,7 @@ case "$1" in
     hdm_rustdesk_draft_set id "$id" && hdm_rustdesk_draft_set relay "$relay" &&
       hdm_rustdesk_draft_set key "$key" && hdm_rustdesk_draft_apply ;;
   permission)
+    (("${#users[@]}" <= 1)) || exit 1
     IFS= read -r flag && IFS= read -r value || exit 1
     hdm_rustdesk_permissions_apply toggle N "$flag" "$value" ;;
   password) hdm_rustdesk_password ;;

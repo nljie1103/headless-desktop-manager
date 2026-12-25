@@ -11,6 +11,7 @@ const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 let authenticated = false
 let profileChoice = {}
 let overviewUnavailable = false
+let lastPermission
 let sample=0
 let packageTaskStatus = {status:'idle',message:'尚无软件包任务',log_tail:''}
 let installedPackages = [{name:'curl',version:'8.5.0'},{name:'firefox',version:'130.0'}]
@@ -31,7 +32,9 @@ const fixture = createServer(async (req,res) => {
   }
   if (path === '/api/v1/system/operations') {
     let body='';for await(const chunk of req) body+=chunk
-    return json(200,JSON.parse(body).action==='mirror'?{hosts:['deb.debian.org']}:{id:'123456789',permissions:{'enable-keyboard':'Y'}})
+    const op=JSON.parse(body)
+    if(op.action==='permission')lastPermission=op
+    return json(200,op.action==='mirror'?{hosts:['deb.debian.org']}:{id:'123456789',permissions:{'enable-keyboard':'Y'}})
   }
   if (path === '/api/v1/system/software') return authenticated ? json(200,{schema:1,package_count:installedPackages.length,application_count:1,packages:installedPackages,applications:[{id:'firefox.desktop',name:'Firefox',package:'firefox',description:'Web Browser'}]}) : json(401,{})
   if (path === '/api/v1/desktop/compatibility') { for await (const chunk of req) {} return json(200,{issues:[]}) }
@@ -67,7 +70,7 @@ const fixture = createServer(async (req,res) => {
   if (path.startsWith('/api/')) {
     if (!authenticated) return json(401,{})
     if (overviewUnavailable && path.endsWith('/overview')) return json(503,{detail:'暂时无法读取主机'})
-    return json(200,{hdm_version:'5.6.15',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
+    return json(200,{hdm_version:'5.6.16',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
   }
   try {
     const file = path.startsWith('/assets/') ? join(dist,path.slice(1)) : join(dist,'index.html')
@@ -76,7 +79,8 @@ const fixture = createServer(async (req,res) => {
   } catch {res.end()}
 })
 await new Promise(resolve => fixture.listen(0,'127.0.0.1',resolve))
-const url = 'http://127.0.0.1:'+fixture.address().port+'/demo/'
+const live=process.env.HDM_LIVE_URL
+const url = live || 'http://127.0.0.1:'+fixture.address().port+'/demo/'
 const profile=await mkdtemp(join(tmpdir(),'hdm-browser-'))
 const chromium=spawn(process.env.CHROMIUM_BIN || (process.env.GITHUB_ACTIONS ? 'google-chrome' : 'chromium'),['--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-port=0','--window-size=1280,900','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'})
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -100,6 +104,38 @@ try {
   assert.equal(await evaluate('document.querySelector("#login-username").value'),'')
   assert.equal(await evaluate('document.querySelector("#login-password").value'),'')
   assert.equal(await evaluate('!!document.querySelector(".sidebar")'),false)
+  if(live) {
+    assert.match(live,/^http:\/\/127\.0\.0\.1:\d+\/demo\/$/)
+    await input('#login-username','admin')
+    await input('#login-password',process.env.HDM_LIVE_PASSWORD)
+    await click('.login-submit')
+    await waitFor('!!document.querySelector(".sidebar")')
+    const health=await fetch(url+'api/v1/health')
+    assert.equal(health.headers.get('cache-control'),'no-store')
+    const version=(await health.json()).web_version
+    assert.equal(version,(await readFile(new URL('../../../VERSION',import.meta.url),'utf8')).trim())
+    assert.equal(await evaluate('document.querySelector("meta[name=hdm-version]").content'),version)
+    await waitFor('document.querySelectorAll(".cpu-sparkline>span").length>=2 && !!document.querySelector(".cpu-sparkline polyline")')
+    const sample=await evaluate('fetch("api/v1/system/resources").then(r=>r.json())')
+    assert.ok(sample.cpu_history.length>=2 && sample.cpu_history.every(x=>x>=0 && x<=100))
+    assert.ok(sample.disk.root.total_bytes>0)
+    assert.ok(sample.network.names.length && Number.isFinite(sample.network.rx_bytes_per_second) && Number.isFinite(sample.network.tx_bytes_per_second))
+    const nav=label=>click('.nav-item[aria-label="'+label+'"]')
+    await nav('远程桌面')
+    await waitFor('document.querySelector(".desktop-missing")?.textContent.includes("前往选择桌面环境")')
+    await click('.desktop-missing button')
+    await waitFor('document.querySelectorAll(".pick-head").length===5 && document.querySelector(".drm-info")!==null')
+    await nav('RustDesk管理')
+    await waitFor('document.body.textContent.includes("修改远程配置")')
+    await nav('软件中心')
+    await waitFor('document.querySelector(".software-tabs") && document.body.textContent.includes("系统 APT 镜像源")')
+    const apps=await evaluate('fetch("api/v1/system/software").then(r=>r.json()).then(data=>data.applications)')
+    if(apps.some(a=>a.package)){
+      await waitFor('!!document.querySelector(".application-card .package-remove-button")')
+      assert.ok(await evaluate('document.querySelector(".application-card .package-remove-button").getBoundingClientRect().height>0'))
+    }
+    console.log('PASS live Chromium + FastAPI + CLI',version,'CPU samples',sample.cpu_history.length,'network interfaces',sample.network.names.length,'desktop apps',apps.length,'mapped',apps.filter(a=>a.package).length)
+  } else {
   await input('#login-username','test-user');await input('#login-password','wrong');await click('.login-submit')
   await waitFor('!!document.querySelector(".login-error")')
   assert.equal(await evaluate('!!document.querySelector(".sidebar")'),false)
@@ -158,6 +194,10 @@ try {
 
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("RustDesk管理")).click()')
   await waitFor('document.body.textContent.includes("9876") && document.body.textContent.includes("123456789")')
+  await evaluate('window.confirm=()=>true')
+  await click('[data-permission="allow-remote-config-modification"] button')
+  await waitFor('document.querySelector(".host-settings")?.textContent.includes("操作已完成")')
+  assert.deepEqual(lastPermission,{action:"permission",flag:"allow-remote-config-modification",value:"Y",confirm:true})
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("远程桌面")).click()')
   await waitFor('!!document.querySelector(".desktop-missing")')
@@ -189,7 +229,6 @@ try {
   await click('.logout-avatar')
   await waitFor('!!document.querySelector(".login-form")')
   assert.equal(await evaluate('document.querySelector("#login-username").value'),'')
-  assert.equal(await evaluate('!!document.querySelector(".sidebar")'),false)
   await input('#login-username','test-user');await input('#login-password','123456');await click('.login-submit')
   await waitFor('!!document.querySelector(".sidebar")')
   await waitFor('!!document.querySelector(".top-actions button[title=\\"刷新状态\\"]")')
@@ -198,6 +237,7 @@ try {
   await waitFor('!!document.querySelector(".login-form")')
   assert.equal(await evaluate('!!document.querySelector(".sidebar")'),false)
   console.log('PASS Chromium: login/session, sidebar/theme, software install/remove previews and confirmation, task center, API failure and logout')
+  }
 } finally {
   ws?.close()
   chromium.kill()

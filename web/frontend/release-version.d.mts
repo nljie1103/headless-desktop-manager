@@ -1,0 +1,1 @@
+export const releaseVersion: string

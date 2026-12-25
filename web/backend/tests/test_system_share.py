@@ -27,6 +27,12 @@ class SystemTests(unittest.TestCase):
             self.assertTrue(issues(dict(SYSTEM,**change)))
         self.assertFalse(issues(dict(SYSTEM,mode="virtual",manager="none",desktop="external",access="rdp")))
 
+    def test_switch_access_without_overwriting_boot(self):
+        for access in ("web","rustdesk","web-rustdesk"):
+            self.assertTrue(controller.same_boot_config(SYSTEM,dict(SYSTEM,access=access)))
+        for key,value in [("manager","lightdm-auto"),("output","vkms"),("desktop","gnome"),("access","rdp")]:
+            self.assertFalse(controller.same_boot_config(SYSTEM,dict(SYSTEM,**{key:value})))
+
     def test_web_only(self):
         profile=dict(SYSTEM,desktop="gnome",manager="gdm3",output="dummy",access="web")
         for manager in ("gdm3","lightdm","sddm","gdm3-auto","lightdm-auto","sddm-auto"):

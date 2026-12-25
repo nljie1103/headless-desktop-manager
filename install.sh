@@ -63,10 +63,12 @@ if [[ $INSTALL_NOW != 1 && -t 0 && -t 1 && ${HDM_NO_MENU:-0} != 1 ]]; then
       case "$selection" in
         2)
           hdm_bootstrap_confirm || { printf '已取消。\n'; exit 0; }
+          previous_root=$(readlink -f /opt/hdm/current)
           env HDM_QUICK_APPROVED=1 /usr/local/bin/hdm --update-release
           active_root=$(readlink -f /opt/hdm/current)
-          if [[ -x $active_root/web/install-console-service.sh && -d /run/systemd/system ]] && command -v apt-get >/dev/null 2>&1; then
-            bash "$active_root/web/install-console-service.sh" || echo "Web Console 更新失败，请检查 systemctl status hdm-web.service。" >&2
+          if [[ -x $active_root/web/install-console-service.sh && -d /run/systemd/system ]] && command -v apt-get >/dev/null 2>&1 &&
+             { [[ ! -f /etc/systemd/system/hdm-web.service ]] || ! grep -q -- '--sync-web)' "$previous_root/hdm.sh"; }; then
+            bash "$active_root/web/install-console-service.sh" || exit 1
           fi
           exec bash "$active_root/hdm.sh"
           ;;

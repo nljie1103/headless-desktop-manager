@@ -13,7 +13,7 @@ from hdm_web.desktop_inventory import graphics_inventory
 
 class ConsoleOperations(unittest.TestCase):
     def test_mirrors_only_main_archive(self):
-        for text,deb822 in (("deb http://cn.archive.ubuntu.com/ubuntu jammy main",False),
+        for text,deb822 in (("URIs: http://mirrors.cloud.aliyuncs.com/ubuntu/",True),("deb http://cn.archive.ubuntu.com/ubuntu jammy main",False),
                             ("URIs: https://deb.debian.org/debian/",True)):
             self.assertIn("mirrors.ustc.edu.cn",ops.rewrite(text,"ustc",deb822))
         for text in ("deb http://security.ubuntu.com/ubuntu jammy-security main",
@@ -36,11 +36,18 @@ class ConsoleOperations(unittest.TestCase):
                 run.side_effect=None
                 ops.mirror_job("tuna")
                 self.assertIn("tsinghua",path.read_text())
+                ops.mirror_job("aliyun")
+                self.assertIn("mirrors.aliyun.com",path.read_text())
+                run.side_effect=subprocess.CalledProcessError(1,"apt-get")
+                with self.assertRaises(ValueError):
+                    ops.mirror_job("ustc")
+                self.assertIn("mirrors.aliyun.com",path.read_text())
+                run.side_effect=None
                 ops.mirror_job("restore")
                 self.assertEqual(text,path.read_text())
 
     def test_fixed_permissions_and_password_transport(self):
-        with patch.object(ops.subprocess,"run") as run,patch.object(ops,"rust_status",return_value={}):
+        with patch.object(ops.subprocess,"run") as run,patch.object(ops,"rust_status",return_value={"permissions":{"allow-remote-config-modification":"Y"}}):
             run.return_value.returncode=0
             with self.assertRaises(ValueError):
                 ops.execute(dict(action="permission",flag="other",value="Y"))
@@ -49,6 +56,16 @@ class ConsoleOperations(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["input"].splitlines(),["allow-remote-config-modification","Y"])
             ops.execute(dict(action="password",password="fixture-not-real"))
             self.assertNotIn("fixture-not-real",str(run.call_args.args))
+
+    def test_local_permission_modes_and_key_redaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/".config/rustdesk/RustDesk2.toml"
+            path.parent.mkdir(parents=True)
+            for mode,raw,expected in [("view","Y","N"),("full","N","Y"),("custom","N","N"),("custom","Y","Y")]:
+                path.write_text(f'[options]\naccess-mode="{mode}"\nallow-remote-config-modification="{raw}"\nkey="sentinel"')
+                result=ops.local_options(Path(tmp))
+                self.assertEqual(result["permissions"]["allow-remote-config-modification"],expected)
+                self.assertNotIn("sentinel",str(result))
 
     def test_card_is_not_a_connected_monitor(self):
         with tempfile.TemporaryDirectory() as tmp:

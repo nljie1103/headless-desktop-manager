@@ -54,6 +54,7 @@ if [[ -e /etc/sudoers.d/hdm-web-updater || -L /etc/sudoers.d/hdm-web-updater ]];
   visudo -cf /etc/sudoers.d/hdm-web-updater
 fi
 visudo -c >/dev/null
+install -o root -g root -m 0644 web/verify_console.py /usr/local/sbin/hdm_verify_console.py
 install -o root -g root -m 0644 web/backend/privileged/hdm_task_io.py /usr/local/sbin/hdm_task_io.py
 install -o root -g root -m 0755 web/backend/privileged/hdm-web-updater /usr/local/sbin/hdm-web-updater
 install -o root -g root -m 0440 "$tmp" /etc/sudoers.d/hdm-web-updater

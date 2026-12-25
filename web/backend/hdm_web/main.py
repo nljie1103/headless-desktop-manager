@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
+from .monitor import Monitor
 from .adapter import HDMCommandError, HDMReadOnlyAdapter
 from .auth import (
     SESSION_COOKIE,
@@ -35,6 +36,10 @@ from .path_prefix import AccessPathMiddleware
 from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
 from . import system_actions, catalog, hdm_desktop_policy as policy
 import subprocess
+
+# Resolve once. /opt/hdm/current can change while this process is still alive.
+RELEASE = Path(__file__).resolve().parents[3]
+WEB_VERSION = (RELEASE / "VERSION").read_text().strip()
 
 
 @asynccontextmanager
@@ -65,7 +70,12 @@ async def lifespan(app: FastAPI):
     app.state.desktop_traffic = DesktopTrafficController()
     app.state.update_lock = asyncio.Lock()
     app.state.update_task = None
-    yield
+    app.state.monitor = Monitor(lambda: adapter().resources())
+    try:
+        yield
+    finally:
+        await app.state.monitor.close()
+        app.state.monitor = None
 
 
 app = FastAPI(
@@ -192,7 +202,7 @@ async def logout(http_request: Request):
 
 @app.get("/api/v1/health")
 async def health():
-    return {"service": "hdm-web-api", "api_version": "0.1.0", "status": "ok"}
+    return {"service": "hdm-web-api", "web_version": WEB_VERSION, "api_version": "0.1.0", "status": "ok"}
 
 
 def adapter() -> HDMReadOnlyAdapter:
@@ -296,6 +306,9 @@ async def desktop_chain():
 @app.get("/api/v1/system/resources", dependencies=[Depends(require_bearer)])
 async def system_resources():
     try:
+        monitor = getattr(app.state, "monitor", None)
+        if monitor:
+            return await monitor.read()
         return await asyncio.to_thread(adapter().resources)
     except HDMCommandError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -310,17 +323,24 @@ async def system_software():
 
 
 @app.get("/api/v1/software/icon", dependencies=[Depends(require_bearer)])
-async def software_icon(name: str):
+def software_icon(name: str):
     import re
     if not re.fullmatch(r"[A-Za-z0-9_+.-]{1,160}",name):
         raise HTTPException(404)
     stem=name.removesuffix(".png").removesuffix(".svg")
     paths=[Path("/usr/share/icons")/theme/size/"apps"/(stem+suffix)
-           for theme in ("hicolor","Yaru","Adwaita")
-           for size,suffix in (("64x64",".png"),("48x48",".png"),("128x128",".png"),("scalable",".svg"),("32x32",".png"))]
-    paths.append(Path("/usr/share/pixmaps")/(stem+".png"))
+           for theme in ("hicolor","Yaru","Adwaita","breeze","Papirus","elementary-xfce","gnome","mate")
+           for size,suffix in (("64x64",".png"),("48x48",".png"),("128x128",".png"),("scalable",".svg"),("32x32",".png"),("256x256",".png"),("96x96",".png"),("48",".svg"),("24x24",".png"),("16x16",".png"))]
+    paths.extend(Path("/usr/share/icons/hicolor")/size/category/(stem+suffix)
+                 for category in ("actions","categories","devices","mimetypes","places","status")
+                 for size,suffix in (("48x48",".png"),("64x64",".png"),("scalable",".svg")))
+    paths.extend(Path("/usr/share/pixmaps")/(stem+suffix) for suffix in (".png",".svg"))
+    paths.extend(Path("/usr/share/icons/hicolor")/size/"apps"/(stem+"-symbolic.svg")
+                 for size in ("scalable","symbolic"))
     for path in paths:
         try:
+            if not path.is_file():
+                continue
             real=path.resolve(strict=True)
             if not real.is_relative_to("/usr/share/icons") and not real.is_relative_to("/usr/share/pixmaps"):
                 continue
@@ -805,7 +825,7 @@ _novnc_dir = Path(os.environ.get("HDM_WEB_NOVNC_DIR", "/usr/share/novnc"))
 if (_novnc_dir / "core" / "rfb.js").is_file():
     app.mount("/novnc", StaticFiles(directory=str(_novnc_dir), html=False), name="novnc")
 
-_frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+_frontend_dir = RELEASE / "web" / "frontend" / "dist"
 if (_frontend_dir / "index.html").is_file():
     app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
 

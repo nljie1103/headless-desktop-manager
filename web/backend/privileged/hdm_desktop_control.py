@@ -26,6 +26,11 @@ def active(unit):
     return result.stdout.strip() in {"active", "activating", "deactivating", "reloading"}
 
 
+def same_boot_config(current, selected):
+    return (current.get("mode") == "system" and selected.get("access") in ("web","web-rustdesk","rustdesk")
+            and all(current.get(k)==selected.get(k) for k in policy.KEYS if k!="access"))
+
+
 def control(args, io, error):
     with (CONTROL/"lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -73,7 +78,7 @@ def control(args, io, error):
             (CONTROL/"result.json").unlink(missing_ok=True)
             return current
         if action=="select":
-            if (CONTROL/"boot-backup.json").exists() and selected!=current:
+            if (CONTROL/"boot-backup.json").exists() and selected!=current and not same_boot_config(current,selected):
                 raise error("请先在远程桌面恢复启动配置。",409)
             (CONTROL/"result.json").unlink(missing_ok=True)
             io.save(PROFILE,selected,0o644)

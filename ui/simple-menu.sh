@@ -50,13 +50,14 @@ hdm_simple_menu() {
           if ((rc == 0)); then
             local active_root
             active_root=$(readlink -f -- "${HDM_UPDATE_BASE:-/opt/hdm}/current" 2>/dev/null) || active_root=''
-            if [[ -n $active_root && -f $active_root/hdm.sh && $active_root != "$HDM_ROOT" ]]; then
-              if [[ -x $active_root/web/install-console-service.sh && -d /run/systemd/system ]]; then
+            if [[ -n $active_root && -f $active_root/hdm.sh ]]; then
+              if [[ ! -f /etc/systemd/system/hdm-web.service && -x $active_root/web/install-console-service.sh && -d /run/systemd/system ]]; then
                 if ! bash "$active_root/web/install-console-service.sh"; then
+                  rc=1
                   hdm_warn 'HDM 核心已更新，但 Web 控制台服务更新或健康检查失败；请检查 systemctl status hdm-web.service。'
                 fi
               fi
-              exec bash "$active_root/hdm.sh"
+              if ((rc == 0)) && [[ $active_root != "$HDM_ROOT" ]]; then exec bash "$active_root/hdm.sh"; fi
             fi
           fi
         fi

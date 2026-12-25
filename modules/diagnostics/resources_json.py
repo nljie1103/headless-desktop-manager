@@ -20,19 +20,27 @@ def cpu_counters():
 
 
 def network_counters():
-    totals = {"rx_bytes": 0, "tx_bytes": 0}
+    totals = {"rx_bytes": 0, "tx_bytes": 0, "names": []}
+    try:
+        uplinks = {row.split()[0] for row in pathlib.Path("/proc/net/route").read_text().splitlines()[1:]
+                   if len(row.split()) >= 8 and row.split()[1] == row.split()[7] == "00000000"
+                   and int(row.split()[3], 16) & 1}
+    except (OSError, ValueError):
+        uplinks = set()
     try:
         for line in pathlib.Path("/proc/net/dev").read_text().splitlines()[2:]:
             if ":" not in line:
                 continue
             name, raw = line.split(":", 1)
-            if name.strip() == "lo":
+            if name.strip() == "lo" or (uplinks and name.strip() not in uplinks):
                 continue
             values = raw.split()
             if len(values) >= 9:
+                totals["names"].append(name.strip())
                 totals["rx_bytes"] += int(values[0])
                 totals["tx_bytes"] += int(values[8])
-        return totals
+        totals["names"].sort()
+        return totals if totals["names"] else None
     except (OSError, ValueError):
         return None
 
@@ -85,24 +93,29 @@ def disk_snapshot(path, require_mount=False):
         return None
 
 
-def data_disk():
+def data_disks():
     try:
         mounts=pathlib.Path("/proc/self/mountinfo").read_text().splitlines()
         devices={line.split()[2] for line in mounts if line.split()[4]=="/"}
         choices=[]
-        for line in mounts:
+        for line in sorted(mounts, key=lambda row: row.split()[4] != "/data"):
             parts=line.split()
             path=parts[4].replace("\\040"," ")
             source=line.split(" - ",1)[1].split()[1]
             if parts[2] in devices or path.startswith(("/boot","/snap/","/var/lib/docker/")):
                 continue
-            if path=="/data" or (source.startswith("/dev/") and not source.startswith("/dev/loop")):
+            if os.path.isdir(path) and (path=="/data" or (source.startswith("/dev/") and not source.startswith("/dev/loop"))):
                 item=disk_snapshot(path)
                 if item:
                     choices.append(item)
-        return max(choices,key=lambda x:(x["mount"]=="/data",x["total_bytes"]),default=None)
+                    devices.add(parts[2])
+        return sorted(choices,key=lambda x:(x["mount"]=="/data",x["total_bytes"]),reverse=True)
     except (OSError,IndexError):
-        return None
+        return []
+
+
+def data_disk():
+    return next(iter(data_disks()), None)
 
 
 def main():
@@ -122,11 +135,11 @@ def main():
             cpu_percent = round(max(0.0, min(100.0, (total_delta - idle_delta) * 100 / total_delta)), 1)
 
     network = None
-    if before_net and after_net:
+    if before_net and after_net and before_net["names"] == after_net["names"]:
         network = {**after_net,
             "rx_bytes_per_second": max(0, after_net["rx_bytes"] - before_net["rx_bytes"]) / elapsed,
             "tx_bytes_per_second": max(0, after_net["tx_bytes"] - before_net["tx_bytes"]) / elapsed,
-            "interfaces": max(0, sum(1 for line in pathlib.Path("/proc/net/dev").read_text().splitlines()[2:] if ":" in line and line.split(":", 1)[0].strip() != "lo")),
+            "interfaces": len(after_net["names"]),
         }
 
     try:
@@ -143,13 +156,14 @@ def main():
     except OSError:
         process_count = None
 
+    disks = data_disks()
     payload = {
         "schema": 1,
         "sampled_at": time.time(),
         "ticks":after_cpu, "monotonic":time.monotonic(),
         "cpu": {"usage_percent": cpu_percent, "logical_cores": os.cpu_count(), "load_1m": load[0], "load_5m": load[1], "load_15m": load[2]},
         "memory": memory_snapshot(),
-        "disk": {"root": disk_snapshot("/"), "data": data_disk()},
+        "disk": {"root": disk_snapshot("/"), "data": next(iter(disks), None), "mounts": disks},
         "network": network,
         "uptime_seconds": uptime,
         "process_count": process_count,

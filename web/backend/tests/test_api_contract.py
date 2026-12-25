@@ -154,6 +154,8 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
         self.assertNotIn("system", response.json())
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json()["web_version"], (Path(__file__).resolve().parents[3] / "VERSION").read_text().strip())
 
     def test_plain_http_cookie_is_not_marked_secure_even_if_legacy_setting_is_true(self):
         from dataclasses import replace

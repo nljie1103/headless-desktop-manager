@@ -12,13 +12,19 @@ import re
 import stat
 import sys
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 FLAGS = ('enable-keyboard', 'enable-clipboard', 'enable-file-transfer',
          'enable-audio', 'enable-tunnel', 'enable-remote-restart',
          'enable-record-session')
 EDITABLE_FLAGS = (*FLAGS, 'allow-remote-config-modification')
-VALID_KEYS = {'access-mode', 'allow-remote-config-modification',
+# Additional RustDesk permissions must stay off when leaving view-only.
+VIEW_GUARDS = ('enable-remote-printer','enable-camera','enable-terminal',
+               'enable-block-input','enable-privacy-mode')
+VALID_KEYS = {*VIEW_GUARDS, 'access-mode', 'allow-remote-config-modification',
               'approve-mode', 'verification-method', *FLAGS}
 
 
@@ -36,8 +42,6 @@ def toggle_settings(flag: str, value: str):
         raise ValueError('unsupported permission toggle')
     # Preserving all other flags avoids silently restoring privileges that
     # a user previously denied in custom mode.
-    if flag == 'allow-remote-config-modification':
-        return {flag: value}
     return {'access-mode': 'custom', flag: value}
 
 
@@ -95,6 +99,12 @@ def update(path, settings, uid, gid):
     if target.exists() and not target.is_file():
         raise ValueError('configuration target is not a regular file')
     data = target.read_text('utf-8') if target.exists() else ''
+    if settings.get('access-mode') == 'custom' and len(settings) == 2:
+        # RustDesk full/view override per-option values, including remote
+        # configuration. Do not accidentally enable everything on leaving view.
+        options = tomllib.loads(data).get('options', {})
+        if options.get('access-mode') == 'view':
+            settings = {**dict.fromkeys((*EDITABLE_FLAGS, *VIEW_GUARDS), 'N'), **settings}
     updated = patch_options(data, settings)
     dirs = []
     parent = target.parent

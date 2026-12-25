@@ -154,13 +154,33 @@ const resources = computed(() => liveResources.value ?? overview.value?.resource
 const sessions = computed(() => overview.value?.sessions ?? [])
 const chainNodes = computed(() => Array.isArray(chain.value) ? chain.value : ((chain.value as Json | null)?.nodes ?? (chain.value as Json | null)?.stages ?? []))
 const findings = computed(() => diagnosis.value?.findings ?? diagnosis.value?.checks ?? [])
+const webVersion = document.querySelector<HTMLMetaElement>('meta[name="hdm-version"]')?.content ?? 'dev'
+const backendVersion = ref('')
 const version = computed(() => overview.value?.hdm_version ?? '—')
 const osName = computed(() => system.value?.pretty_name ?? system.value?.prettyName ?? system.value?.id ?? '系统信息待读取')
 const architecture = computed(() => system.value?.architecture ?? '—')
-const cpuHistory = computed(() => resourceHistory.value.slice(-36))
+const versionWarning = computed(() => {
+  const engine=String(version.value).replace(/^v/,'')
+  if(backendVersion.value && backendVersion.value!==webVersion) return '当前页面 v'+webVersion+'，网页服务 v'+backendVersion.value+'。请刷新页面。'
+  if(backendVersion.value && engine!=='—' && engine!==backendVersion.value) return '当前网页服务 v'+backendVersion.value+'，已安装 v'+engine+'。请在主机上执行 sudo systemctl restart hdm-web.service，随后刷新。'
+  return ''
+})
+async function checkVersion(){
+  if(document.hidden) return
+  try {
+    const response=await fetch(appPath('/api/v1/health'),{cache:'no-store'})
+    if(response.ok)backendVersion.value=(await response.json()).web_version||''
+  } catch { /* polling handles temporary restarts */ }
+}
+function reloadWeb(){window.location.reload()}
+const cpuHistory = computed(() => resourceHistory.value.slice(-90))
+const curve = computed(()=>cpuHistory.value.map((v,i)=>((i+0.5)*900/cpuHistory.value.length)+','+(100-v)).join(' '))
+const sampleClock = computed(()=>liveResources.value?.sampled_at ? new Date(liveResources.value.sampled_at*1000).toLocaleTimeString() : '')
+const diskMount = ref('')
 const network = computed(() => resources.value?.network ?? {})
 const rootDisk = computed(() => resources.value?.disk?.root ?? overview.value?.resources?.disk ?? {})
-const dataDisk = computed(() => resources.value?.disk?.data ?? {})
+const mountList = computed<Json[]>(()=>resources.value?.disk?.mounts ?? [])
+const dataDisk = computed(() => mountList.value.find(item=>item.mount===diskMount.value) ?? resources.value?.disk?.data ?? {})
 const filteredApps = computed(() => {
   const query = softwareQuery.value.trim().toLocaleLowerCase()
   const apps = software.value?.applications ?? []
@@ -220,7 +240,7 @@ function statusClass(value: unknown) {
 async function api(path: string, options: RequestInit = {}): Promise<Json | Json[]> {
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const response = await fetch(appPath(path), { ...options, headers, credentials: 'same-origin' })
+  const response = await fetch(appPath(path), { cache:'no-store', ...options, headers, credentials: 'same-origin' })
   if (response.status === 401) { if (connected.value) resetSession(); error.value = '登录已过期，请重新登录。'; throw new Error(error.value) }
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail ?? 'API 请求失败：' + response.status)
   return response.json()
@@ -232,11 +252,14 @@ async function refreshResources() {
   if (!connected.value) return
   try {
     sampling=true
-    const snapshot = await api('/api/v1/system/resources') as Json
+    const controller=new AbortController()
+    const timeout=setTimeout(()=>controller.abort(),15000)
+    const snapshot = await api('/api/v1/system/resources',{signal:controller.signal})
+      .finally(()=>clearTimeout(timeout)) as Json
     if(!connected.value)return
     const last=liveResources.value
     const dt=snapshot.monotonic-last?.monotonic
-    if(last && dt>0 && dt<60){
+    if(!snapshot.cpu_history && last && dt>0 && dt<60){
       if(snapshot.ticks && last.ticks && snapshot.cpu){
         const total=snapshot.ticks[0]-last.ticks[0], idle=snapshot.ticks[1]-last.ticks[1]
         if(total>0 && idle>=0 && idle<=total) snapshot.cpu.usage_percent=100*(total-idle)/total
@@ -249,14 +272,15 @@ async function refreshResources() {
     resourceError.value=''
     liveResources.value = snapshot
     const value = Number(snapshot.cpu?.usage_percent)
-    if (snapshot.cpu?.usage_percent!=null && Number.isFinite(value)) resourceHistory.value = [...resourceHistory.value, value].slice(-36)
+    if (Array.isArray(snapshot.cpu_history)) resourceHistory.value=snapshot.cpu_history
+    else if (snapshot.cpu?.usage_percent!=null && Number.isFinite(value)) resourceHistory.value = [...resourceHistory.value, value].slice(-36)
   } catch (e) {
     if (e instanceof Error && e.message.includes('登录已过期')) {
       connected.value = false
       stopResourcePolling()
       error.value = e.message
     }
-    resourceError.value='实时采样失败，正在重试。'
+    resourceError.value='采样中断，显示上次读数，正在重试。'
   } finally { sampling=false }
 }
 function startResourcePolling() {
@@ -325,6 +349,8 @@ watch(desktopViewport, (element, previous) => {
   }
 }, { flush: 'post' })
 onMounted(() => {
+  void checkVersion()
+  document.addEventListener('visibilitychange',checkVersion)
   updateDesktopPixelRatio()
   document.addEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.addEventListener('resize', handleDesktopWindowResize, { passive: true })
@@ -339,6 +365,7 @@ onMounted(() => {
   void restoreSession()
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange',checkVersion)
   stopSetupPolling()
   document.removeEventListener('fullscreenchange', handleDesktopFullscreenChange)
   window.removeEventListener('resize', handleDesktopWindowResize)
@@ -402,15 +429,18 @@ async function loadData() {
   error.value = ''
   try {
     startResourcePolling()
-    const [status, findingsResult, stages] = await Promise.all([
+    void checkVersion()
+    const [status, findingsResult, stages] = await Promise.allSettled([
       api('/api/v1/system/overview'),
       api('/api/v1/system/diagnosis'),
       api('/api/v1/system/desktop-chain'),
     ])
     if (!connected.value) return
-    overview.value = status as Json
-    diagnosis.value = findingsResult as Json
-    chain.value = stages as Json | Json[]
+    if(status.status==='fulfilled') overview.value=status.value as Json
+    if(findingsResult.status==='fulfilled') diagnosis.value=findingsResult.value as Json
+    if(stages.status==='fulfilled') chain.value=stages.value
+    const failed=[status,findingsResult,stages].find(item=>item.status==='rejected')
+    if(failed?.status==='rejected') error.value=failed.reason?.message||'部分诊断暂时不可用'
     if (page.value === 'software') void loadSoftware()
     lastUpdated.value = new Date().toLocaleString()
   } catch (e) { error.value = e instanceof Error ? e.message : '无法连接 HDM API' }
@@ -1230,7 +1260,7 @@ function selectPage(id: Page) {
         <button class="login-submit" type="submit" :disabled="loading">{{ loading ? '正在登录…' : '登录' }}</button>
       </form>
     </section>
-    <footer class="login-footer">Headless Desktop Manager</footer>
+    <footer class="login-footer">Headless Desktop Manager · v{{ webVersion }}</footer>
   </main>
   <div v-else class="shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <aside id="hdm-sidebar" class="sidebar" aria-label="管理导航">
@@ -1242,12 +1272,13 @@ function selectPage(id: Page) {
           <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navPaths[item.id]"/></svg></span><span>{{ item.label }}</span><span v-if="item.id === 'tasks' && softwareTask?.status === 'running'" class="nav-soon">运行中</span>
         </button>
       </template>
-      <div class="sidebar-bottom"><div class="version-line"><span>HDM Web</span><span>0.1.0</span></div><div class="version-line"><span>HDM Engine</span><span>v{{ version }}</span></div><div class="side-foot">Linux Desktop Operations</div></div>
+      <div class="sidebar-bottom"><div class="version-line"><span>HDM Web</span><span>v{{ webVersion }}</span></div><div class="version-line"><span>HDM Engine</span><span>v{{ version }}</span></div><div class="side-foot">Linux Desktop Operations</div></div>
     </aside>
 
     <main class="main">
       <header class="topbar"><div class="topbar-leading"><button type="button" class="icon-button sidebar-toggle" :aria-expanded="!sidebarCollapsed" aria-controls="hdm-sidebar" :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" @click="toggleSidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="breadcrumbs"><span>HDM</span><i>/</i><b>{{ activePage }}</b></div></div><div class="top-actions"><button type="button" class="icon-button theme-button" :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'" @click="toggleTheme"><span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span></button><span class="connection" :class="{ connected }"><i></i>{{ connected ? '已连接' : '未连接' }}</span><button class="icon-button" title="刷新状态" :disabled="loading || !connected" @click="loadData">↻</button><span class="account-name">{{ authenticatedUsername }}</span><button class="avatar logout-avatar" title="退出登录" @click="logout">退出</button></div></header>
       <section class="content">
+        <div v-if="versionWarning" class="error-banner" role="alert">{{versionWarning}} <button class="text-button" @click="reloadWeb">刷新页面</button></div>
         <div class="page-heading"><div><div class="eyebrow">HEADLESS DESKTOP MANAGER</div><h1>{{ activePage }}</h1><p>{{ page === 'overview' ? '在一个页面掌握主机桌面、显示与远程访问状态。' : page === 'desktop' ? '通过浏览器直接访问 Linux 图形桌面，无需安装额外客户端。' : page === 'desktop-env' ? '检测已安装的桌面环境与 Xorg / Wayland 会话入口。' : page === 'updates' ? '检查并安全安装 HDM 最新正式版本。' : page === 'software' ? '浏览已安装软件，并安全安装或卸载 Debian 软件包。' : page === 'tasks' ? '跟踪后台系统操作、在线更新和执行日志。' : '查看 HDM 当前可读取的系统信息。' }}</p></div><div class="heading-meta"><span class="live-pulse"></span>状态快照 <small>{{ lastUpdated || '等待首次读取' }}</small></div></div>
 
           <div v-if="error" class="error-banner">{{ error }}</div>
@@ -1258,13 +1289,20 @@ function selectPage(id: Page) {
               <article class="summary-card"><div class="card-top"><span>内存使用</span><span class="card-symbol">▥</span></div><strong class="summary-value">{{ formatPercent(resources.memory?.usage_percent) }}</strong><small>{{ formatBytes(resources.memory?.used_bytes) }} / {{ formatBytes(resources.memory?.total_bytes) }}</small></article>
               <article class="summary-card"><div class="card-top"><span>系统盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ formatPercent(rootDisk.usage_percent) }}</strong><small>{{ formatBytes(rootDisk.free_bytes) }} 可用 · 根分区</small></article>
               <article class="summary-card"><div class="card-top"><span>图形会话</span><span class="card-symbol">▣</span></div><strong class="summary-value">{{ sessions.length ? sessions.length + ' 个' : '未检测到' }}</strong><small>{{ display.gdm3_service === 'active' ? 'GDM3 运行中' : '登录管理器状态待核实' }}</small></article>
-              <article class="summary-card"><div class="card-top"><span>数据盘使用</span><span class="card-symbol">▤</span></div><strong class="summary-value">{{ dataDisk.mount ? formatPercent(dataDisk.usage_percent) : '无独立盘' }}</strong><small>{{ dataDisk.mount ? formatBytes(dataDisk.free_bytes)+' 可用 · '+dataDisk.mount : '未检测到独立数据挂载点' }}</small></article>
-              <article class="summary-card"><div class="card-top"><span>网络接收</span><span class="card-symbol">↓</span></div><strong class="summary-value">{{ formatRate(network.rx_bytes_per_second) }}</strong><small>{{ network.interfaces ?? '—' }} 个网络接口</small></article>
-              <article class="summary-card"><div class="card-top"><span>网络发送</span><span class="card-symbol">↑</span></div><strong class="summary-value">{{ formatRate(network.tx_bytes_per_second) }}</strong><small>{{ resources.process_count ?? '—' }} 个系统进程</small></article>
+              <article class="summary-card"><div class="card-top"><span>数据盘使用</span><select v-if="mountList.length>1" v-model="diskMount" aria-label="数据挂载点"><option value="">自动</option><option v-for="m in mountList" :key="m.mount" :value="m.mount">{{m.mount}}</option></select><span class="card-symbol">▤</span></div><strong class="summary-value">{{ dataDisk.mount ? formatPercent(dataDisk.usage_percent) : '无独立盘' }}</strong><small>{{ dataDisk.mount ? formatBytes(dataDisk.free_bytes)+' 可用 · '+dataDisk.mount : '没有独立挂载点，请查看系统盘' }}</small></article>
+              <article class="summary-card"><div class="card-top"><span>网络接收</span><span class="card-symbol">↓</span></div><strong class="summary-value">{{ formatRate(network.rx_bytes_per_second) }}</strong><small>{{network.names?.join(' · ') || '网卡'}} · 累计 {{formatBytes(network.rx_bytes)}}</small></article>
+              <article class="summary-card"><div class="card-top"><span>网络发送</span><span class="card-symbol">↑</span></div><strong class="summary-value">{{ formatRate(network.tx_bytes_per_second) }}</strong><small>{{network.names?.join(' · ') || '网卡'}} · 累计 {{formatBytes(network.tx_bytes)}}</small></article>
               <article class="summary-card"><div class="card-top"><span>远程访问</span><span class="card-symbol">⌘</span></div><strong class="summary-value">{{ statusLabel(rustdesk.service) }}</strong><small>RustDesk 服务 · 外部连接未实测</small></article>
             </div>
 
-            <section class="panel resource-panel"><div class="panel-heading"><div><h3>CPU 实时趋势</h3><p v-if="resourceError">{{ resourceError }}</p><p>每 3 秒采样 · 最近 {{ cpuHistory.length }} 个采样点</p></div><span class="section-tag">LIVE</span></div><div class="cpu-sparkline"><span v-for="(sample, index) in cpuHistory" :key="index" :title="sample.toFixed(1) + '%'" :style="{ height: Math.max(1, sample) + '%' }"></span><div v-if="!cpuHistory.length" class="empty-state">等待第一个采样点…</div></div><div class="resource-foot"><span>CPU {{ formatPercent(resources.cpu?.usage_percent) }}</span><span>内存 {{ formatPercent(resources.memory?.usage_percent) }}</span><span>运行 {{ Math.floor(Number(resources.uptime_seconds ?? 0) / 3600) }} 小时</span></div></section>
+            <section class="panel resource-panel"><div class="panel-heading"><div><h3>CPU 实时趋势</h3><p v-if="resourceError">{{ resourceError }}</p><p>每 3 秒刷新 · 最近 {{ cpuHistory.length }} 个采样点 · {{sampleClock}}</p></div><span class="section-tag">{{resourceError?'已中断':cpuHistory.length?'实时':'采样中'}}</span></div>
+              <div class="cpu-sparkline">
+                <svg v-if="cpuHistory.length>1" viewBox="0 0 900 100" preserveAspectRatio="none" role="img" aria-label="CPU 使用率曲线，纵轴零到百分之一百">
+                  <defs><linearGradient id="cpu-fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".28"/><stop offset="1" stop-color="currentColor" stop-opacity=".03"/></linearGradient></defs>
+                  <polygon :points="(450/cpuHistory.length)+',100 '+curve+' '+(900-450/cpuHistory.length)+',100'" fill="url(#cpu-fill)" />
+                  <polyline :points="curve" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+                </svg><span v-for="(sample, index) in cpuHistory" :key="index" :title="sample.toFixed(1) + '%'" :style="{ height: Math.max(1, sample) + '%' }"></span><div v-if="!cpuHistory.length" class="empty-state">等待第一个采样点…</div></div><div class="resource-foot"><span>当前 {{ formatPercent(resources.cpu?.usage_percent) }}</span>
+              <span v-if="cpuHistory.length">峰值 {{formatPercent(Math.max(...cpuHistory))}} · 平均 {{formatPercent(cpuHistory.reduce((sum,v)=>sum+v,0)/cpuHistory.length)}}</span><span>内存 {{ formatPercent(resources.memory?.usage_percent) }}</span><span>运行 {{ Math.floor(Number(resources.uptime_seconds ?? 0) / 3600) }} 小时</span></div></section>
 
             <div class="section-row"><div><h2>系统状态</h2><p>数据来自现有 HDM 只读诊断接口</p></div><span class="section-tag">READ ONLY</span></div>
             <div class="two-column">
@@ -1502,8 +1540,8 @@ function selectPage(id: Page) {
               <template v-else-if="softwareView === 'apps'">
                 <div class="application-grid">
                   <article v-for="app in filteredApps" :key="app.id" class="application-card">
-                    <div class="application-icon"><img v-if="app.icon && !app.iconMissing" loading="lazy" :src="appPath('/api/v1/software/icon')+'?name='+encodeURIComponent(app.icon)" alt="" @error="app.iconMissing=true"/><span v-else>{{app.name.slice(0,1)}}</span></div>
-                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.package || app.id }}</code><button class="text-button" @click="launchApp(app)">启动应用</button> <button v-if="app.package" class="package-remove-button" :disabled="softwareActionLoading || softwareTask?.status==='running'" @click="requestSoftwareAction('remove',app.package)">卸载</button><small v-else>未匹配到 APT 安装包</small></div>
+                    <div class="application-icon"><img v-if="app.icon && !app.iconMissing" loading="lazy" :src="appPath('/api/v1/software/icon')+'?name='+encodeURIComponent(app.icon)" alt="" @error="app.iconMissing=true"/><svg v-else width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" role="img" aria-label="应用图标"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 9h18M7 6h1m2 0h1M8 12l3 3-3 3m5 0h4"/></svg></div>
+                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.package || app.id }}</code><div class="app-actions"><button class="text-button" @click="launchApp(app)">启动应用</button> <button v-if="app.package" class="package-remove-button" :disabled="softwareActionLoading || softwareTask?.status==='running'" @click="requestSoftwareAction('remove',app.package)">卸载</button><small v-else>非 APT 应用或未匹配到软件包，无法安全卸载</small></div></div>
                   </article>
                   <div v-if="!filteredApps.length" class="empty-state">没有匹配的桌面应用。</div>
                 </div>

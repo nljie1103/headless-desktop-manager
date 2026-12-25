@@ -13,7 +13,10 @@ import re
 import stat
 import sys
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 SERVER_KEYS = ('id', 'relay', 'key')
 

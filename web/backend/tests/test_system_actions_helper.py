@@ -128,6 +128,12 @@ class SystemHelperTests(unittest.TestCase):
         self.assertEqual(result["changes"]["remove"], ["firefox"])
         self.assertIn("不执行 purge 或 autoremove", result["warning"])
 
+    def test_optional_desktop_apps_use_read_only_simulation(self):
+        result,run=self._plan("remove","gnome-calculator","Remv gnome-calculator [1.0]\n",present=True)
+        self.assertIn("--simulate",run.call_args.args[0])
+        self.assertEqual(result["changes"]["remove"],["gnome-calculator"])
+        self.assertTrue(helper.is_protected("gnome-shell"))
+
     def test_protected_base_packages_cannot_be_removed(self):
         with patch.object(Path, "is_file", return_value=True), patch.object(helper, "installed", return_value=True):
             for package in ("openssh-server", "systemd", "linux-image-generic", "libc6"):

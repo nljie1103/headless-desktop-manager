@@ -47,7 +47,7 @@ ensure_rustdesk() {
         source "./$module"
       done
       hdm_init
-      HDM_QUICK_APPROVED=1 hdm_rustdesk_install_online latest
+      HDM_QUICK_APPROVED=1 hdm_rustdesk_install_online official-latest
     )
   fi
   systemctl enable --now rustdesk.service
@@ -58,7 +58,13 @@ if [[ $access == deploy ]]; then
   packages=(xserver-xorg-core xserver-xorg-input-all x11-xserver-utils xauth dbus-x11 fonts-dejavu-core)
   case "$desktop" in
     gnome) packages+=(gnome-session gnome-shell gnome-settings-daemon nautilus gnome-terminal libgl1-mesa-dri) ;;
-    xfce) packages+=(xfce4 xfce4-terminal) ;;
+    xfce)
+      if [[ -f /usr/share/xsessions/xfce.desktop ]] && command -v startxfce4 >/dev/null; then
+        packages+=(xfce4-session xfce4-panel xfwm4 xfdesktop4 xfce4-settings)
+      else
+        packages+=(xfce4 xfce4-terminal)
+      fi
+      ;;
     mate) packages+=(mate-desktop-environment-core mate-terminal) ;;
     kde) packages+=(plasma-desktop plasma-workspace kwin-x11 konsole) ;;
     *) exit 2 ;;
@@ -73,7 +79,10 @@ if [[ $access == deploy ]]; then
   case "$output" in
     dummy) [[ -f /usr/lib/xorg/modules/drivers/dummy_drv.so ]] || packages+=(xserver-xorg-video-dummy) ;;
     vkms) [[ -d /sys/module/vkms ]] || packages+=(kmod) ;;
-    physical) packages+=(xserver-xorg-video-all) ;;
+    physical)
+      # Existing DRM cards with a bound kernel driver can use Xorg modesetting.
+      compgen -G '/sys/class/drm/card[0-9]*/device/driver' >/dev/null || packages+=(xserver-xorg-video-all)
+      ;;
     keep) ;;
     *) exit 2 ;;
   esac

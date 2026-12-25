@@ -202,3 +202,19 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--ring);outline-o
 .cpu-sparkline{height:128px;background:repeating-linear-gradient(to top,transparent 0 24%,var(--border) 24% 25%);gap:3px}
 .cpu-sparkline>span{max-width:none;background:linear-gradient(var(--chart),color-mix(in srgb,var(--chart) 50%,var(--card)))}
 .desktop-missing{padding:40px;text-align:center}.desktop-missing p{line-height:1.8;color:var(--muted-foreground)}
+
+.cpu-sparkline{isolation:isolate;position:relative;gap:0;height:164px;padding:0;margin:20px 0 10px}
+.cpu-sparkline svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;color:var(--chart);overflow:visible}
+.cpu-sparkline>svg~span{height:100%!important;opacity:0;z-index:1;cursor:crosshair}
+.cpu-sparkline>span:hover{background:var(--chart);opacity:.16}
+.cpu-sparkline>span:only-child{opacity:.6;max-width:7px}
+.resource-foot{flex-wrap:wrap;gap:10px}
+.application-copy{flex:1}.application-copy code{font-size:11px;overflow-wrap:anywhere;color:var(--muted-foreground)}
+.app-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px}
+.app-actions small{white-space:normal}.application-card{align-items:flex-start;background:var(--card)}
+.application-icon{border-radius:12px;width:44px;height:44px}
+.card-top select{background:var(--card);color:inherit;max-width:44%;border:1px solid var(--border);border-radius:6px}
+.summary-value,.version-line{font-variant-numeric:tabular-nums}
+.login-submit{background:linear-gradient(105deg,#4469ed,#7061e8);color:white;box-shadow:0 6px 18px #4f69df30;border:0}
+.login-page .brand-mark,.sidebar .brand-mark{background:linear-gradient(135deg,#387dfc,#7854ec);color:white}
+.login-intro h1{letter-spacing:.02em}.login-footer{font-variant-numeric:tabular-nums}

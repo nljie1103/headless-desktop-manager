@@ -28,7 +28,7 @@ def check(condition, reason):
         raise ValueError(reason)
 
 
-def seat(profile):
+def seat(profile, check_service=True):
     sessions = []
     for row in run("/usr/bin/loginctl","list-sessions","--no-legend","--no-pager").splitlines():
         sid = row.split()[0]
@@ -37,7 +37,7 @@ def seat(profile):
         info = run("/usr/bin/loginctl","show-session",sid,"-p","Active","-p","Class","-p","Remote",
                    "-p","Type","-p","User","-p","Display","-p","Desktop","-p","LockedHint","-p","Seat")
         data = dict(line.split("=",1) for line in info.splitlines() if "=" in line)
-        if data.get("Class")=="user" and data.get("Type") in ("x11","wayland") and data.get("Active")=="yes":
+        if data.get("Class") in ("user","user-early") and data.get("Type") in ("x11","wayland") and data.get("Active")=="yes":
             sessions.append((sid,data))
     check(len(sessions)==1,"seat")
     sid, info = sessions[0]
@@ -66,7 +66,7 @@ def seat(profile):
             check(run("/usr/bin/systemctl","show","--property=ActiveState","--value","display-manager.service")=="inactive","manager")
         else:
             check(dm==manager and run("/usr/bin/systemctl","is-active","display-manager.service")=="active","manager")
-    if profile["access"]=="web-rustdesk":
+    if check_service and profile["access"]=="web-rustdesk":
         check(run("/usr/bin/systemctl","show","--property=ActiveState","--value","rustdesk.service")=="active","rustdesk")
     return sid,name,uid,display.split(".")[0]
 
@@ -76,7 +76,7 @@ def check_capture(servers, display):
     check(len(servers)==1 and servers[0] in ([expected],[expected+b".0"]),"capture")
 
 
-def rustdesk_display(display):
+def rustdesk_display(display, allow_missing=False):
     """Check only the local user's packaged capture server, never another user's environment."""
     servers=[]
     for proc in Path("/proc").glob("[0-9]*"):
@@ -94,7 +94,10 @@ def rustdesk_display(display):
             servers.append([item for item in values if item.startswith(b"DISPLAY=")])
         except FileNotFoundError:
             continue
+    if not servers and allow_missing:
+        return False
     check_capture(servers,display)
+    return True
 
 
 def check_output(output):
@@ -126,20 +129,36 @@ def query_required(manager):
     return "0"
 
 
+def export_command(display,sock,query):
+    return ["/usr/bin/X0tigervnc","-display",display,"-localhost","-rfbport","-1",
+                              "-rfbunixpath",str(sock),"-rfbunixmode","0660","-SecurityTypes","None",
+                              "-QueryConnect",query,"-QueryConnectTimeout","30","-AlwaysShared","1","-AcceptKeyEvents","1","-AcceptPointerEvents","1"]
+
+
 def export(display,desktop,output,manager,access):
     check(os.getuid()!=0 and os.getenv("DISPLAY","").split(".")[0]==display,"display")
     check(os.environ.get("XDG_SESSION_TYPE","x11")=="x11","protocol")
     names=os.environ.get("XDG_CURRENT_DESKTOP","").lower().split(":")
     check(set(names).intersection(DESKTOPS[desktop]),"environment")
-    if access=="web-rustdesk": rustdesk_display(display)
+    if access=="web-rustdesk":
+        for _ in range(30):
+            if rustdesk_display(display, allow_missing=True):
+                break
+            time.sleep(.2)
+        else:
+            raise ValueError("capture")
     check_output(output)
     sock=BASE/"user/rfb.sock"
-    process=subprocess.Popen(["/usr/bin/X0tigervnc","-display",display,"-localhost","-rfbport","-1",
-                              "-rfbunixpath",str(sock),"-rfbunixmode","0660","-SecurityTypes","None",
-                              "-QueryConnect",query_required(manager),"-QueryConnectTimeout","30","-AlwaysShared","1","-AcceptKeyEvents","1","-AcceptPointerEvents","1"])
+    process=subprocess.Popen(export_command(display,sock,query_required(manager)))
     try:
+        last_seen=time.monotonic()
         while process.poll() is None:
-            if access=="web-rustdesk": rustdesk_display(display)
+            if access=="web-rustdesk":
+                # Allow a short service restart after a settings change. A
+                # different or ambiguous DISPLAY always fails immediately.
+                if rustdesk_display(display, allow_missing=True):
+                    last_seen=time.monotonic()
+                check(time.monotonic()-last_seen<10,"capture")
             check_output(output)
             time.sleep(2)
         raise ValueError("capture")
@@ -169,8 +188,13 @@ def supervise():
             time.sleep(.2)
         else:
             raise ValueError("capture")
+        last_service=time.monotonic()
         while True:
-            check(seat(profile)==identity,"seat")
+            check(seat(profile,check_service=False)==identity,"seat")
+            if profile["access"]=="web-rustdesk":
+                if run("/usr/bin/systemctl","show","--property=ActiveState","--value","rustdesk.service")=="active":
+                    last_service=time.monotonic()
+                check(time.monotonic()-last_service<10,"rustdesk")
             check(run(*userctl,"is-active",USER_UNIT)=="active","capture")
             check((directory/"rfb.sock").is_socket(),"capture")
             if not (BASE/"ready").exists():

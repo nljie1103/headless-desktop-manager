@@ -81,6 +81,15 @@ class DesktopInventoryTests(unittest.TestCase):
             manager = _display_manager()
         self.assertEqual(manager, {"service": "gdm", "state": "active", "substate": "running"})
 
+    def test_detect_current_separately_from_installed(self):
+        from hdm_web.desktop_inventory import detected_values
+        active={"items":[dict(active=True,remote=False,seat="seat0",desktop="ubuntu-xorg",protocol="Xorg")]}
+        cards={"installed":{"physical":False,"vkms":False},"connected":[]}
+        manager={"service":"gdm","state":"active"}
+        self.assertEqual(detected_values(active,manager,cards),dict(manager="gdm3",protocol="xorg",desktop="gnome"))
+        active["items"]*=2
+        self.assertEqual(detected_values(active,manager,cards),dict(manager="gdm3"))
+
     def test_inventory_keeps_installed_and_active_state_separate(self):
         with patch("hdm_web.desktop_inventory._installed_packages", return_value={"gnome-shell"}), patch(
             "hdm_web.desktop_inventory._sessions", side_effect=[[], [{"id": "gnome-wayland", "name": "GNOME", "protocol": "Wayland"}]]

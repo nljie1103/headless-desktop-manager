@@ -102,9 +102,51 @@ def persist(state):
     task_io.archive(STATE_DIR, state, LOG)
 
 
+def pending(data):
+    return (data.get("status") == "running" and data.get("awaiting_web")
+            and time.time() - data["updated_at"] < 120)
+
+
+def scheduled(state):
+    state.update(status="running", awaiting_web=True, exit_code=None,
+                 expected_release=str(Path("/opt/hdm/current").resolve(strict=True)),
+                 message="已切换文件，正在重启并检查网页进程与版本。")
+    return state
+
+
+def activate_web():
+    # Called only by the independent systemd job, never exposed via sudoers.
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        state = read_state()
+        if not pending(state):
+            return 1
+        try:
+            validate_install()
+            root = Path("/opt/hdm/current").resolve(strict=True)
+            if str(root) != state["expected_release"]:
+                raise RuntimeError("Release changed")
+            spec = importlib.util.spec_from_file_location("verify_console", Path(__file__).with_name("hdm_verify_console.py"))
+            verifier = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(verifier)
+            if state["action"] == "rollback":
+                for name in ["install-system-agent.sh", "install-updater-agent.sh"]:
+                    if (root / "web" / name).is_file():
+                        subprocess.run(["/usr/bin/bash", str(root / "web" / name), "hdm-web"],
+                                       cwd=root, check=True, timeout=25)
+            subprocess.run(["/usr/bin/systemctl", "restart", "hdm-web.service"], check=True, timeout=35)
+            version = verifier.verify()
+            state.update(status="success", exit_code=0, message=f"已核对运行进程和网页服务，当前为 v{version}。")
+        except (Exception, SystemExit):
+            state.update(status="failed", exit_code=1, message="文件已切换，但网页进程或版本核验失败，请检查 hdm-web.service 并重新执行控制台安装。")
+        state.update(awaiting_web=False, updated_at=int(time.time()))
+        persist(state)
+        return state["exit_code"]
+
+
 def status() -> int:
     data = read_state()
-    if data.get("status") == "running":
+    if data.get("status") == "running" and not pending(data):
         try:
             with LOCK.open("a", encoding="utf-8") as lock:
                 try:
@@ -113,7 +155,7 @@ def status() -> int:
                     pass
                 else:
                     data = read_state()
-                    if data.get("status") == "running":
+                    if data.get("status") == "running" and not pending(data):
                         data.update(status="failed", updated_at=int(time.time()), exit_code=125,
                                     message="更新进程异常中断，请核对当前版本和日志。")
                         persist(data)
@@ -141,9 +183,8 @@ def schedule_web_service_restart() -> bool:
             "/usr/bin/systemd-run",
             "--quiet",
             "--on-active=5s",
-            "/usr/bin/systemctl",
-            "restart",
-            "hdm-web.service",
+            "/usr/local/sbin/hdm-web-updater",
+            "activate-web",
         ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -165,6 +206,8 @@ def rollback_previous() -> int:
         except BlockingIOError:
             return fail("Another HDM update is already running.", 3)
         validate_install()
+        if pending(read_state()):
+            return fail("请等待网页重启和校验完成。", 3)
         LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         LOG.write_text("正在检查回滚版本。\n")
         os.chmod(LOG, 0o600)
@@ -227,9 +270,11 @@ def rollback_previous() -> int:
             "rollback_from": current_version,
             "rollback_to": previous["version"],
         }
+        if restart_scheduled:
+            scheduled(state)
         persist(state)
         print(json.dumps(state, ensure_ascii=False))
-        return 0 if state["status"] == "success" else 1
+        return 0 if state["status"] != "failed" else 1
 
 
 def install_release() -> int:
@@ -243,6 +288,8 @@ def install_release() -> int:
         except BlockingIOError:
             return fail("Another HDM Web update is already running.", 3)
         validate_install()
+        if pending(read_state()):
+            return fail("请等待网页重启和校验完成。", 3)
         LOG.write_text("")
         os.chmod(LOG, 0o600)
         state = {
@@ -289,9 +336,11 @@ def install_release() -> int:
                         if update_ok
                         else "Release files were updated, but the Web Console restart could not be scheduled; restart hdm-web.service manually."
                         if restart_error
-                        else "Update failed; the previous release remains active unless the log reports otherwise."
+                        else "更新失败，请核对当前版本及网页服务。若版本不一致，请运行 sudo hdm --sync-web。"
                     ),
                 }
+                if restart_scheduled:
+                    scheduled(final)
             except subprocess.TimeoutExpired:
                 final = {
                     **state, "status": "failed", "exit_code": 124,
@@ -304,7 +353,7 @@ def install_release() -> int:
                 }
         persist(final)
         print(json.dumps(final, ensure_ascii=False))
-        return 0 if final["status"] == "success" else 1
+        return 0 if final["status"] != "failed" else 1
 
 
 def main() -> int:
@@ -314,6 +363,8 @@ def main() -> int:
         return fail("Usage: hdm-web-updater {status|versions|install-release|rollback-previous}", 2)
     operation = sys.argv[1]
     try:
+        if operation == "activate-web":
+            return activate_web()
         if operation == "status":
             return status()
         if operation == "versions":

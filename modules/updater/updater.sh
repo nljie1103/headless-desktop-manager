@@ -212,6 +212,18 @@ hdm_update_install() {
     return 1
   fi
   _hdm_update_install_unlocked "$@" || result=$?
+  # CLI, legacy menu and current menu share one activation path. Web updates
+  # use the externally held lock above and an independent systemd restart.
+  if ((result == 0)) && [[ $base == /opt/hdm && -d /run/systemd/system && -f /etc/systemd/system/hdm-web.service ]]; then
+    local activated
+    activated=$(readlink -f "$base/current") || result=1
+    if [[ $activated == /opt/hdm/releases/* && -f $activated/web/install-console-service.sh ]]; then
+      bash "$activated/web/install-console-service.sh" || result=1
+    else
+      result=1
+    fi
+    if ((result)); then hdm_warn '网页服务未能同步，请检查 hdm-web.service 后运行 sudo hdm --sync-web。'; fi
+  fi
   exec {lock_fd}>&-
   return "$result"
 }
@@ -226,8 +238,11 @@ hdm_update_rollback() {
   [[ -f $target/hdm.sh && -f $target/VERSION && $(cat "$target/VERSION") == "${version#v}" ]] || return 1
   bash -n "$target/hdm.sh" || return 1
   hdm_danger "回滚管理器代码至 $version？" || return 2
-  ln -s "$target" "/opt/hdm/.current.$$" && mv -Tf "/opt/hdm/.current.$$" /opt/hdm/current
-  hdm_info "已切换到 $version；下一次 sudo hdm 生效。"
+  ln -s "$target" "/opt/hdm/.current.$$" && mv -Tf "/opt/hdm/.current.$$" /opt/hdm/current || return 1
+  if [[ -f /etc/systemd/system/hdm-web.service && -f $target/web/install-console-service.sh ]]; then
+    bash "$target/web/install-console-service.sh" || return 1
+  fi
+  hdm_info "已切换到 $version。下一次 sudo hdm 生效。"
 }
 hdm_update_list() { hdm_release_query hdm list || hdm_warn '暂未找到正式 Release。'; }
 hdm_update_integrity() {

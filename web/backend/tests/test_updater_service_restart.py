@@ -25,9 +25,17 @@ class UpdaterServiceRestartTests(unittest.TestCase):
         argv = run.call_args.args[0]
         self.assertEqual(argv[:4], [
             "/usr/bin/systemd-run", "--quiet", "--on-active=5s",
-            "/usr/bin/systemctl",
+            "/usr/local/sbin/hdm-web-updater",
         ])
-        self.assertEqual(argv[-2:], ["restart", "hdm-web.service"])
+        self.assertEqual(argv[4:], ["activate-web"])
+
+    def test_scheduled_is_not_success_and_times_out(self):
+        with patch.object(Path, "resolve", return_value=Path("/opt/hdm/releases/v1")):
+            state = updater.scheduled({"updated_at": int(updater.time.time())})
+        self.assertEqual(state["status"], "running")
+        self.assertTrue(updater.pending(state))
+        state["updated_at"] -= 130
+        self.assertFalse(updater.pending(state))
 
     def test_does_not_schedule_restart_without_managed_service(self):
         with patch.object(Path, "is_file", return_value=False), patch.object(

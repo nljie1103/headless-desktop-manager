@@ -25,6 +25,7 @@ Headless Desktop Manager (HDM)
   hdm --version                  Print version
   hdm --menu-tree                Print every menu path
   hdm --self-test                Local non-destructive basic check
+  sudo hdm --sync-web            Synchronize the installed Web Console and verify its running version
   sudo hdm --diagnose            Read-only system check
   hdm --doctor                   Chinese read-only actionable diagnosis
   hdm --session-status           Check GNOME/GDM3 user graphical session
@@ -79,14 +80,21 @@ HELP
     update_rc=$?
     if ((update_rc == 0)); then
       active_root=$(readlink -f -- "${HDM_UPDATE_BASE:-/opt/hdm}/current" 2>/dev/null) || active_root=''
-      if [[ -n $active_root && $active_root != "$HDM_ROOT" && -f $active_root/hdm.sh ]]; then
-        exec bash "$active_root/hdm.sh"
+      if [[ -n $active_root && -f $active_root/hdm.sh ]]; then
+        if [[ $(printenv HDM_UPDATE_LOCK_HELD 2>/dev/null || :) == 1 ]]; then
+          exec bash "$active_root/hdm.sh"
+        fi
       fi
     fi
     exit "$update_rc"
     ;;
   --uninstall) HDM_QUICK_APPROVED=1 hdm_v2_uninstall; exit $?;;
   --legacy-menu) hdm_menu root; exit $?;;
+  --sync-web)
+    hdm_root || exit 1
+    [[ $HDM_ROOT == /opt/hdm/releases/* && $(readlink -f /opt/hdm/current) == "$HDM_ROOT" ]] || exit 1
+    exec bash "$HDM_ROOT/web/install-console-service.sh"
+    ;;
   --console-config) hdm_console_config; exit $?;;
   --confirm-display) hdm_recovery_confirm; exit $?;;
   --rollback-pending) hdm_recovery_rollback_pending; exit $?;;
@@ -95,9 +103,22 @@ HELP
     # with this inherited marker. Provision newly introduced fixed agents
     # before the updater restarts the Web service.
     if [[ $(printenv HDM_UPDATE_LOCK_HELD 2>/dev/null || :) == 1 ]] && getent passwd hdm-web >/dev/null 2>&1 && [[ -x $HDM_ROOT/web/install-system-agent.sh ]]; then
-      bash "$HDM_ROOT/web/install-updater-agent.sh" hdm-web || exit $?
-      bash "$HDM_ROOT/web/install-system-agent.sh" hdm-web || exit $?
+      # The Web service mounts /usr and /etc read-only. Run only the two
+      # release-owned installers in fresh system units, with fixed arguments.
+      [[ $HDM_ROOT == /opt/hdm/releases/* && $(readlink -f /opt/hdm/current) == "$HDM_ROOT" ]] || exit 1
+      /usr/bin/systemd-run --quiet --pipe --wait --collect -- /usr/bin/bash "$HDM_ROOT/web/install-updater-agent.sh" hdm-web || exit $?
+      /usr/bin/systemd-run --quiet --pipe --wait --collect -- /usr/bin/bash "$HDM_ROOT/web/install-system-agent.sh" hdm-web || exit $?
       exit 0
+    fi
+    # Pre-5.6.16 CLI updaters re-enter this menu immediately after switching
+    # the release symlink, without restarting the old Web process.
+    if [[ $EUID == 0 && $HDM_ROOT == /opt/hdm/releases/* && -f /etc/systemd/system/hdm-web.service &&
+          $(readlink -f /opt/hdm/current) == "$HDM_ROOT" && -d /run/systemd/system ]]; then
+      web_pid=$(systemctl show -p MainPID --value hdm-web.service 2>/dev/null || :)
+      if [[ $web_pid =~ ^[1-9][0-9]*$ && $(readlink -f "/proc/$web_pid/cwd") != "$HDM_ROOT/web/backend" ]]; then
+        hdm_warn "检测到网页仍在运行旧版，正在同步到 v$HDM_VERSION。"
+        bash "$HDM_ROOT/web/install-console-service.sh" || exit 1
+      fi
     fi
     hdm_simple_menu
     exit 0

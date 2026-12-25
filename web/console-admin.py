@@ -152,7 +152,8 @@ def service_healthy(host: str, port: int, base_path: str, timeout: float = 25) -
             with opener.open(request, timeout=2) as response:
                 if response.status == 200:
                     payload = json.loads(response.read(4096))
-                    if payload.get("service") == "hdm-web-api":
+                    version = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
+                    if payload.get("service") == "hdm-web-api" and payload.get("web_version") == version:
                         return True
         except (OSError, urllib.error.URLError, ValueError):
             pass

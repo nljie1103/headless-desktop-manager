@@ -17,6 +17,18 @@ class AccessPathMiddleware:
         self.prefix = prefix
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            original_send = send
+
+            async def send_uncached(message):
+                if message["type"] == "http.response.start":
+                    from starlette.datastructures import MutableHeaders
+                    headers = MutableHeaders(scope=message)
+                    if "cache-control" not in headers:
+                        headers["cache-control"] = "no-store"
+                await original_send(message)
+
+            send = send_uncached
         if not self.prefix or scope.get("type") not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
