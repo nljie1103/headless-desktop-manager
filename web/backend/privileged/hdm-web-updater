@@ -7,6 +7,7 @@ URL, environment, or package arguments are forwarded to the HDM engine.
 from __future__ import annotations
 
 import fcntl
+import secrets
 import json
 import os
 import pwd
@@ -15,6 +16,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location("hdm_task_io", Path(__file__).with_name("hdm_task_io.py"))
+task_io = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(task_io)
 
 HDM = Path("/usr/local/bin/hdm")
 STATE_DIR = Path("/var/lib/hdm")
@@ -86,7 +92,14 @@ def list_versions() -> dict:
             "current": path.resolve() == current,
         })
     versions.sort(key=lambda item: version_tuple(item["version"]), reverse=True)
-    return {"current_version": current_version, "versions": versions}
+    target = next((v["version"] for v in versions
+                   if version_tuple(v["version"]) < version_tuple(current_version)), None)
+    return {"current_version": current_version, "versions": versions, "rollback_target": target}
+
+
+def persist(state):
+    task_io.save(STATE, state)
+    task_io.archive(STATE_DIR, state, LOG)
 
 
 def status() -> int:
@@ -99,14 +112,11 @@ def status() -> int:
                 except BlockingIOError:
                     pass
                 else:
-                    data.update({
-                        "status": "failed",
-                        "updated_at": int(time.time()),
-                        "exit_code": 125,
-                        "message": "The updater stopped before recording completion; inspect the preserved log and active release.",
-                    })
-                    STATE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                    os.chmod(STATE, 0o600)
+                    data = read_state()
+                    if data.get("status") == "running":
+                        data.update(status="failed", updated_at=int(time.time()), exit_code=125,
+                                    message="更新进程异常中断，请核对当前版本和日志。")
+                        persist(data)
         except OSError:
             pass
     try:
@@ -114,9 +124,10 @@ def status() -> int:
     except (OSError, RuntimeError):
         data.setdefault("versions", [])
     if LOG.is_file():
-        data["log_tail"] = LOG.read_text(encoding="utf-8", errors="replace")[-12000:]
+        data["log_tail"] = task_io.tail(LOG, 12000)
     else:
         data["log_tail"] = ""
+    data["history"] = task_io.history(STATE_DIR)
     print(json.dumps(data, ensure_ascii=False))
     return 0
 
@@ -154,14 +165,23 @@ def rollback_previous() -> int:
         except BlockingIOError:
             return fail("Another HDM update is already running.", 3)
         validate_install()
+        LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        LOG.write_text("正在检查回滚版本。\n")
+        os.chmod(LOG, 0o600)
         state = {
+            "action": "rollback", "task_id": secrets.token_hex(16),
             "status": "running",
             "started_at": int(time.time()),
             "updated_at": int(time.time()),
             "message": "Rolling back to the previous installed HDM release.",
         }
-        STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        os.chmod(STATE, 0o600)
+        persist(state)
+        def reject(message):
+            state.update(status="failed", message=message, exit_code=1, updated_at=int(time.time()))
+            persist(state)
+            print(json.dumps(state))
+            return 1
+
         inventory = list_versions()
         current_version = inventory["current_version"]
         current_tuple = version_tuple(current_version)
@@ -170,15 +190,18 @@ def rollback_previous() -> int:
             if not item["current"] and version_tuple(item["version"]) < current_tuple
         ]
         if not candidates:
-            return fail("No previous installed HDM release is available.")
+            return reject("No previous installed HDM release is available.")
         previous = candidates[0]
+        expected = "" if sys.stdin.isatty() else sys.stdin.readline(128).strip()
+        if expected and expected != previous["version"]:
+            return reject("回滚目标已经变化，请刷新后重新确认。")
         target = Path("/opt/hdm/releases") / previous["tag"]
         for path in (target, target / "hdm.sh", target / "install.sh"):
             st = path.stat()
             if st.st_uid != 0 or st.st_mode & 0o022:
-                return fail(f"Unsafe previous release permissions: {path}")
+                return reject(f"Unsafe previous release permissions: {path}")
         if subprocess.run(["bash", "-n", str(target / "hdm.sh")], check=False).returncode != 0:
-            return fail("Previous release failed the shell syntax check.")
+            return reject("Previous release failed the shell syntax check.")
         temp_link = Path("/opt/hdm") / f".current.rollback.{os.getpid()}"
         try:
             temp_link.unlink(missing_ok=True)
@@ -191,8 +214,8 @@ def rollback_previous() -> int:
         except (OSError, RuntimeError, subprocess.SubprocessError):
             restart_scheduled = False
         state = {
+            **state,
             "status": "success" if restart_scheduled or not Path("/etc/systemd/system/hdm-web.service").is_file() else "failed",
-            "started_at": int(time.time()),
             "updated_at": int(time.time()),
             "message": (
                 f"Rolled back from v{current_version} to v{previous['version']}; Web Console restart scheduled."
@@ -204,8 +227,7 @@ def rollback_previous() -> int:
             "rollback_from": current_version,
             "rollback_to": previous["version"],
         }
-        STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        os.chmod(STATE, 0o600)
+        persist(state)
         print(json.dumps(state, ensure_ascii=False))
         return 0 if state["status"] == "success" else 1
 
@@ -221,16 +243,16 @@ def install_release() -> int:
         except BlockingIOError:
             return fail("Another HDM Web update is already running.", 3)
         validate_install()
-        if LOG.exists() and LOG.stat().st_size > MAX_LOG_BYTES:
-            LOG.write_text(LOG.read_text(encoding="utf-8", errors="replace")[-MAX_LOG_BYTES // 2:], encoding="utf-8")
+        LOG.write_text("")
+        os.chmod(LOG, 0o600)
         state = {
+            "action": "update", "task_id": secrets.token_hex(16),
             "status": "running",
             "started_at": int(time.time()),
             "updated_at": int(time.time()),
             "message": "Installing the latest stable GitHub Release.",
         }
-        STATE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        os.chmod(STATE, 0o600)
+        persist(state)
         env = {
             "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME": "/root",
@@ -245,16 +267,8 @@ def install_release() -> int:
             output.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] Starting stable release update.\n")
             output.flush()
             try:
-                result = subprocess.run(
-                    [str(HDM), "--update-release"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    env=env,
-                    cwd="/",
-                    timeout=600,
-                    check=False,
-                )
+                result = task_io.run_logged([str(HDM), "--update-release"], output, 600,
+                                            MAX_LOG_BYTES, env=env, cwd="/")
                 restart_scheduled = False
                 restart_error = False
                 if result.returncode == 0:
@@ -288,8 +302,7 @@ def install_release() -> int:
                     **state, "status": "failed", "exit_code": 1,
                     "updated_at": int(time.time()), "message": f"Could not start updater: {exc.__class__.__name__}.",
                 }
-        STATE.write_text(json.dumps(final, ensure_ascii=False), encoding="utf-8")
-        os.chmod(STATE, 0o600)
+        persist(final)
         print(json.dumps(final, ensure_ascii=False))
         return 0 if final["status"] == "success" else 1
 

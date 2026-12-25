@@ -108,17 +108,17 @@ def installed_versions() -> dict[str, Any]:
     return _run_helper("versions")
 
 
-def start_rollback() -> dict[str, Any]:
-    return _run_helper("rollback-previous")
+def start_rollback(target=None) -> dict[str, Any]:
+    return _run_helper("rollback-previous", target)
 
 
-def _run_helper(operation: str) -> dict[str, Any]:
+def _run_helper(operation: str, target=None) -> dict[str, Any]:
     if operation not in {"status", "versions", "install-release", "rollback-previous"}:
         raise ValueError("unsupported updater operation")
     try:
         result = subprocess.run(
             ["/usr/bin/sudo", "-n", HELPER, operation],
-            stdin=subprocess.DEVNULL,
+            input=(target or "") + "\n",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

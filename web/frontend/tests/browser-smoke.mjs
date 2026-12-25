@@ -24,6 +24,9 @@ const fixture = createServer(async (req,res) => {
   if (path === '/api/v1/auth/session') return authenticated ? json(200,{authenticated:true,username:'test-user'}) : json(401,{})
   if (path === '/api/v1/auth/logout') { authenticated = false; return json(200,{authenticated:false}) }
   if (path === '/api/v1/system/software') return authenticated ? json(200,{schema:1,package_count:installedPackages.length,application_count:1,packages:installedPackages,applications:[{id:'firefox.desktop',name:'Firefox',description:'Web Browser'}]}) : json(401,{})
+  if (path === '/api/v1/tasks') return json(200,{items:[{...packageTaskStatus,started_at:packageTaskStatus.updated_at-3}]})
+  if (path === '/api/v1/software/search') return json(200,{items:[{name:'htop',version:'3.2'}],total:1})
+  if (path === '/api/v1/rustdesk') return json(200,{LoadState:'loaded',ActiveState:'active',MainPID:'9876'})
   if (path === '/api/v1/software/plan') {
     if (!authenticated) return json(401,{})
     let body=''; for await (const chunk of req) body += chunk
@@ -44,7 +47,7 @@ const fixture = createServer(async (req,res) => {
   if (path.startsWith('/api/')) {
     if (!authenticated) return json(401,{})
     if (overviewUnavailable && path.endsWith('/overview')) return json(503,{detail:'暂时无法读取主机'})
-    return json(200,{hdm_version:'5.6.7',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
+    return json(200,{hdm_version:'5.6.8',system:{id:'ubuntu',pretty_name:'Ubuntu 24.04'},cpu:{usage_percent:12}})
   }
   try {
     const file = path.startsWith('/assets/') ? join(dist,path.slice(1)) : join(dist,'index.html')
@@ -55,7 +58,7 @@ const fixture = createServer(async (req,res) => {
 await new Promise(resolve => fixture.listen(0,'127.0.0.1',resolve))
 const url = 'http://127.0.0.1:'+fixture.address().port+'/demo/'
 const profile=await mkdtemp(join(tmpdir(),'hdm-browser-'))
-const chromium=spawn(process.env.CHROMIUM_BIN || 'chromium',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-port=0','--window-size=1280,900','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'})
+const chromium=spawn(process.env.CHROMIUM_BIN || (process.env.GITHUB_ACTIONS ? 'google-chrome' : 'chromium'),['--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-port=0','--window-size=1280,900','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'})
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function until(fn) { for(let i=0;i<100;i++){try{const v=await fn();if(v)return v}catch{}await sleep(100)}throw new Error('Timed out waiting for browser state') }
 let ws
@@ -99,6 +102,10 @@ try {
   // Software center: plan first, confirm explicitly, then inspect the persistent task.
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("软件中心")).click()')
   await waitFor('!!document.querySelector(".software-install-form") && document.body.textContent.includes("Firefox")')
+  await click('.software-tabs button:last-child')
+  await input('.software-toolbar input','htop')
+  await waitFor('document.body.textContent.includes("预览安装")')
+  await input('.software-toolbar input','')
   await input('.software-install-form input','htop')
   await click('.software-install-form button[type="submit"]')
   await waitFor('!!document.querySelector(".software-confirm-dialog")')
@@ -106,6 +113,7 @@ try {
   assert.equal(await evaluate('document.querySelector(".software-confirm-dialog").textContent.includes("libfixture")'),true)
   await click('.software-confirm-actions button:last-child')
   await waitFor('document.body.textContent.includes("htop 安装完成。")')
+  await waitFor('document.querySelector("details summary")?.textContent.includes("htop")')
   assert.equal(await evaluate('document.body.textContent.includes("APT fixture completed")'),true)
 
   // Uninstall is also a preview + explicit confirmation, not a direct row action.
@@ -123,6 +131,9 @@ try {
   assert.equal(await evaluate('document.body.textContent.includes("软件包管理")'),true)
   await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
 
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("远程访问")).click()')
+  await waitFor('document.body.textContent.includes("9876")')
+  await evaluate('Array.from(document.querySelectorAll(".nav-item")).find(e=>e.textContent.includes("总览")).click()')
   overviewUnavailable=true
   await click('.top-actions button[title="刷新状态"]')
   await waitFor('!!document.querySelector(".error-banner")')

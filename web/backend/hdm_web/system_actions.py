@@ -82,3 +82,19 @@ def start(action: str, package: str, plan_hash: str) -> dict[str, Any]:
 
 def status() -> dict[str, Any]:
     return _call(["status"], timeout=12)
+
+
+def history():
+    return _call(["history"])
+
+
+def rustdesk(action):
+    if action not in {"status", "start", "stop", "restart"}:
+        raise SystemActionError("不支持的操作。", 422)
+    return _call(["rustdesk", action], timeout=40)
+
+
+def launch(identifier):
+    if not re.fullmatch(r"usr/(?:local/)?share/applications/[a-zA-Z0-9_.+-]+\.desktop", identifier):
+        raise SystemActionError("无效的桌面应用入口。", 422)
+    return _call(["launch", identifier])

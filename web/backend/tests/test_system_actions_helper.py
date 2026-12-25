@@ -17,6 +17,43 @@ SPEC.loader.exec_module(helper)
 
 
 class SystemHelperTests(unittest.TestCase):
+    def test_completed_worker_wins_against_stale_poll(self):
+        with patch.object(helper, "read_json", side_effect=[
+                {"status":"running","started_at":1}, {"status":"success"}]), \
+                patch.object(helper,"lock_file") as lock, patch.object(helper,"atomic_json") as save, \
+                patch.object(helper,"log_tail",return_value=""):
+            self.assertEqual(helper.task_status()["status"],"success")
+            lock.return_value.close.assert_called_once()
+            save.assert_not_called()
+
+    def test_history_and_redaction(self):
+        import tempfile
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"log"
+            with path.open("a") as stream:
+                script = "print('line 12345678\\n'*300); print('https://test:secret@example.org/?token=abcdef')"
+                result=helper.task_io.run_logged([sys.executable,"-c",script],stream,10,1024)
+            self.assertEqual(result.returncode,0)
+            self.assertLessEqual(path.stat().st_size,1024)
+            self.assertNotIn("secret",path.read_text())
+            self.assertNotIn("abcdef",path.read_text())
+            for i in range(52):
+                helper.task_io.archive(Path(tmp),{"task_id":str(i),"status":"success"},path)
+            history=helper.task_io.history(Path(tmp))
+            self.assertEqual(len(history),50)
+            self.assertEqual(history[0]["task_id"],"51")
+
+    def test_fixed_service_and_desktop_operations(self):
+        with self.assertRaises(helper.ActionError):
+            helper.rustdesk("reload")
+        with self.assertRaises(helper.ActionError):
+            helper.launch_desktop("other.desktop")
+        result=subprocess.CompletedProcess([],0,"ActiveState=active",None)
+        with patch.object(helper,"run_fixed", return_value=result) as run:
+            self.assertEqual(helper.rustdesk("restart")["ActiveState"],"active")
+            self.assertEqual(run.call_args_list[0].args[0], [helper.SYSTEMCTL,"restart","rustdesk.service"])
+
     def _plan(self, action, package, output, present=False, code=0):
         completed = subprocess.CompletedProcess([], code, output, None)
         with patch.object(Path, "is_file", return_value=True), \
@@ -130,6 +167,7 @@ class SystemHelperTests(unittest.TestCase):
         self.assertEqual(result["status"], "running")
         self.assertEqual(result["unit"], "hdm-web-software-" + "a" * 32 + ".service")
         command = run.call_args.args[0]
+        self.assertIn("--no-block", command)
         self.assertEqual(command[0], helper.SYSTEMD_RUN)
         self.assertEqual(command[-4:], ["worker", "install", "htop", "a" * 32])
         self.assertIn(str(helper.HELPER), command)

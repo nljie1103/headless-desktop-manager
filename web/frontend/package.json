@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc --noEmit && vite build",
+    "postbuild": "node -e \"if(process.env.GITHUB_ACTIONS==='true') import('./tests/browser-smoke.mjs')\"",
     "preview": "vite preview --host 127.0.0.1",
     "test:sizing": "node --test tests/*.test.mjs"
   },

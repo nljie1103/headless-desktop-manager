@@ -95,6 +95,7 @@ HELP
     # with this inherited marker. Provision newly introduced fixed agents
     # before the updater restarts the Web service.
     if [[ $(printenv HDM_UPDATE_LOCK_HELD 2>/dev/null || :) == 1 ]] && getent passwd hdm-web >/dev/null 2>&1 && [[ -x $HDM_ROOT/web/install-system-agent.sh ]]; then
+      bash "$HDM_ROOT/web/install-updater-agent.sh" hdm-web || exit $?
       bash "$HDM_ROOT/web/install-system-agent.sh" hdm-web || exit $?
       exit 0
     fi

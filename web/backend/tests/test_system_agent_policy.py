@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[3]
 class SystemAgentPolicyTests(unittest.TestCase):
     def test_installer_grants_only_the_fixed_root_helper_to_hdm_web(self):
         installer = (ROOT / "web/install-system-agent.sh").read_text()
-        self.assertIn('ROOT=$(cd -- "$(dirname -- "$0")" && pwd -P)', installer)
+        self.assertIn('ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd -P)', installer)
         self.assertIn('cd "$ROOT"', installer)
         self.assertIn('if [[ -L $managed_dir', installer)
         self.assertIn('chown root:"$account" "$managed_file"', installer)
@@ -18,6 +18,13 @@ class SystemAgentPolicyTests(unittest.TestCase):
         self.assertIn('$account ALL=(root) NOPASSWD: /usr/local/sbin/hdm-web-system', installer)
         self.assertNotIn('NOPASSWD: ALL', installer)
         self.assertIn('visudo -cf', installer)
+
+    def test_agent_source_resolves_outside_checkout(self):
+        import subprocess
+        installer = ROOT / "web/install-system-agent.sh"
+        setup = installer.read_text().splitlines()[4:6]
+        result = subprocess.run(["bash","-ec", "\n".join(setup + ["test -f web/backend/privileged/hdm-web-system"]), str(installer)],cwd="/")
+        self.assertEqual(result.returncode, 0)
 
     def test_console_installer_provisions_the_system_agent(self):
         installer = (ROOT / "web/install-console-service.sh").read_text()

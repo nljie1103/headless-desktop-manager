@@ -2,7 +2,7 @@
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "Run as root." >&2; exit 1; }
-ROOT=$(cd -- "$(dirname -- "$0")" && pwd -P)
+ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$ROOT"
 [[ $# -eq 1 ]] || { echo "Usage: sudo bash web/install-system-agent.sh SERVICE_ACCOUNT" >&2; exit 2; }
 account=$1
@@ -63,6 +63,7 @@ if [[ -e /etc/sudoers.d/hdm-web-system || -L /etc/sudoers.d/hdm-web-system ]]; t
   visudo -cf /etc/sudoers.d/hdm-web-system
 fi
 visudo -c >/dev/null
+install -o root -g root -m 0644 web/backend/privileged/hdm_task_io.py /usr/local/sbin/hdm_task_io.py
 install -o root -g root -m 0755 web/backend/privileged/hdm-web-system /usr/local/sbin/hdm-web-system
 install -o root -g root -m 0440 "$tmp" /etc/sudoers.d/hdm-web-system
 for managed_file in "/var/lib/$account/system-actions/software-task.json" /var/log/hdm-web/software-task.log; do

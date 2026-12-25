@@ -3,6 +3,11 @@
 from __future__ import annotations
 import fcntl, grp, hashlib, json, os, re, secrets, stat, subprocess, sys, tempfile, time
 from pathlib import Path
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location("hdm_task_io", Path(__file__).with_name("hdm_task_io.py"))
+task_io = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(task_io)
 
 HELPER=Path("/usr/local/sbin/hdm-web-system")
 APT_GET="/usr/bin/apt-get"; DPKG_QUERY="/usr/bin/dpkg-query"
@@ -51,6 +56,7 @@ def atomic_json(data:dict)->None:
         with os.fdopen(fd,"w",encoding="utf-8") as stream:
             json.dump(data,stream,ensure_ascii=False,separators=(",",":")); stream.flush(); os.fsync(stream.fileno())
         os.chown(temp,0,group_gid()); os.chmod(temp,0o640); os.replace(temp,STATE_FILE)
+        task_io.archive(STATE_DIR, data, LOG_FILE)
     finally: temp.unlink(missing_ok=True)
 
 def read_json()->dict:
@@ -87,11 +93,7 @@ def append_log(line:str)->None:
             os.chown(temp,0,group_gid()); os.chmod(temp,0o640); os.replace(temp,LOG_FILE)
         finally: temp.unlink(missing_ok=True)
 
-def redact_text(value:str)->str:
-    value=re.sub(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@",r"\1[redacted]@",value)
-    value=re.sub(r"(?i)([?&](?:token|password|passwd|access_token|api_key|secret)=)[^&\s]+",r"\1[redacted]",value)
-    return value
-
+redact_text = task_io.redact
 
 def log_tail()->str:
     ensure_storage()
@@ -107,7 +109,9 @@ def log_tail()->str:
 def run_fixed(argv:list[str],timeout:int=90)->subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",timeout=timeout,check=False,env=ENV,shell=False)
-    except subprocess.TimeoutExpired as exc: raise ActionError("APT 预检查超时；未执行任何安装或卸载。",503) from exc
+    except subprocess.TimeoutExpired as exc:
+        if argv[0] != APT_GET: raise ActionError("系统服务响应超时，请核对任务中心。",503) from exc
+        raise ActionError("APT 预检查超时；未执行任何安装或卸载。",503) from exc
     except OSError as exc: raise ActionError(f"无法启动系统包管理器：{exc.__class__.__name__}",503) from exc
 
 def installed(package:str)->bool:
@@ -142,13 +146,13 @@ def build_plan(action:str,package:str)->dict:
     installs=[]; removals=[]; summary_mode=None
     for line in result.stdout.splitlines():
         stripped=line.strip()
-        if stripped in {"The following NEW packages will be installed:", "The following additional packages will be installed:", "The following packages will be upgraded:"}:
+        if stripped in {"The following NEW packages will be installed:", "The following packages will be upgraded:"}:
             summary_mode="install"
             continue
         if stripped == "The following packages will be REMOVED:":
             summary_mode="remove"
             continue
-        if re.match(r"^\d+ upgraded,",stripped):
+        if stripped.endswith(":") or re.match(r"^\d+ upgraded,",stripped):
             summary_mode=None
         if summary_mode and stripped:
             for token in stripped.split():
@@ -158,6 +162,9 @@ def build_plan(action:str,package:str)->dict:
         match=re.match(r"^(Inst|Remv)\s+([a-z0-9][a-z0-9+.-]{0,127})(?::[a-z0-9-]+)?(?:\s|$)",line)
         if match: (installs if match.group(1)=="Inst" else removals).append(match.group(2))
     installs=list(dict.fromkeys(installs)); removals=list(dict.fromkeys(removals))
+    summary=re.search(r"^(\d+) upgraded, (\d+) newly installed, (\d+) to remove",result.stdout,re.M)
+    if summary and (int(summary[3])!=len(removals) or int(summary[1])+int(summary[2])!=len(installs)):
+        raise ActionError("APT 变更数量与预览不一致，已停止操作。",422)
     if action=="install" and removals: raise ActionError("安装计划会移除现有软件包，出于系统安全考虑已阻止："+ "、".join(removals[:20]),403)
     if action=="remove":
         unexpected=[item for item in removals if item!=package]
@@ -192,10 +199,16 @@ def task_status()->dict:
     if state.get("status")=="running" and not service_active(str(state.get("unit",""))):
         lock=lock_file(blocking=False)
         if lock is not None:
-            lock.close()
-            if int(time.time())-int(state.get("started_at",0) or 0)>30:
-                state.update({"status":"failed","updated_at":int(time.time()),"message":"任务进程已退出，但没有写入完成状态。请检查日志和 dpkg 状态，再决定是否重试。","exit_code":125})
-                atomic_json(state)
+            try:
+                state=read_json()
+                if (state.get("status")=="running"
+                        and int(time.time())-int(state.get("started_at",0) or 0)>30
+                        and not service_active(str(state.get("unit","")))):
+                    state.update(status="failed",updated_at=int(time.time()),exit_code=125,
+                                 message="任务异常中断，请检查日志和 dpkg 状态后再重试。")
+                    atomic_json(state)
+            finally:
+                lock.close()
     state["log_tail"]=log_tail(); return state
 
 def start_action(action:str,package:str,expected_plan_hash:str)->dict:
@@ -210,15 +223,21 @@ def start_action(action:str,package:str,expected_plan_hash:str)->dict:
     if lock is None: raise ActionError("另一个系统软件任务正在执行，请稍后查看任务中心。",409)
     try:
         previous=read_json()
-        if previous.get("status")=="running" and service_active(str(previous.get("unit",""))): raise ActionError("另一个系统软件任务正在执行，请稍后查看任务中心。",409)
+        if previous.get("status")=="running" and (int(time.time())-previous.get("started_at",0)<30 or service_active(str(previous.get("unit","")))): raise ActionError("另一个系统软件任务正在执行，请稍后查看任务中心。",409)
         task_id=secrets.token_hex(16); unit="hdm-web-software-"+task_id+".service"
         state={"task_id":task_id,"unit":unit,"status":"running","action":action,"package":package,"plan":plan,"plan_hash":expected_plan_hash,
                "started_at":int(time.time()),"updated_at":int(time.time()),"message":"已提交系统任务，正在启动软件包管理器。","exit_code":None}
-        atomic_json(state)
         reset_log()
+        atomic_json(state)
         append_log(f"任务已创建：{action} {package}")
-        command=[SYSTEMD_RUN,"--quiet","--collect","--unit="+unit,"--property=Type=oneshot","--property=UMask=0022","--",str(HELPER),"worker",action,package,task_id]
-        result=run_fixed(command,timeout=20)
+        command=[SYSTEMD_RUN,"--quiet","--no-block","--collect","--unit="+unit,"--property=Type=oneshot","--property=UMask=0022","--",str(HELPER),"worker",action,package,task_id]
+        try:
+            result=run_fixed(command,timeout=20)
+        except ActionError:
+            # A timed-out systemd client may already have enqueued the unit.
+            state["message"]="正在核对系统任务启动状态，请勿重复提交。"
+            atomic_json(state)
+            return state
         if result.returncode!=0:
             state.update({"status":"failed","updated_at":int(time.time()),"message":"无法启动独立系统任务："+ "\n".join(result.stdout.splitlines()[-5:])[:1000],"exit_code":result.returncode})
             atomic_json(state); raise ActionError(state["message"],503)
@@ -254,7 +273,7 @@ def worker(action:str,package:str,task_id:str)->int:
         try:
             with LOG_FILE.open("a",encoding="utf-8") as output:
                 os.chown(LOG_FILE,0,group_gid()); os.chmod(LOG_FILE,0o640)
-                result=subprocess.run(command,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",timeout=1800,check=False,env=ENV,shell=False)
+                result=task_io.run_logged(command,output,1800,MAX_LOG_BYTES,env=ENV)
             code=result.returncode
             message=f"{package} {'安装' if action=='install' else '卸载'}完成。" if code==0 else f"APT 执行失败，退出代码 {code}。请检查日志和 dpkg 状态。"
         except subprocess.TimeoutExpired: code,message=124,"APT 操作超过 30 分钟，任务已超时。请检查 dpkg 状态后再重试。"
@@ -273,8 +292,75 @@ def worker(action:str,package:str,task_id:str)->int:
         raise
     finally: lock.close()
 
+
+def rustdesk(operation):
+    if operation in {"start","stop","restart"}:
+        result=run_fixed([SYSTEMCTL, operation, "rustdesk.service"],timeout=30)
+        if result.returncode:
+            raise ActionError("RustDesk 服务操作失败，请检查安装状态和系统日志。",409)
+    elif operation!="status":
+        raise ActionError("无效的服务操作。",422)
+    result=run_fixed([SYSTEMCTL,"show","rustdesk.service","-p","LoadState","-p","ActiveState",
+                      "-p","SubState","-p","UnitFileState","-p","MainPID"],timeout=5)
+    if result.returncode:
+        raise ActionError("无法读取 RustDesk 服务状态。",503)
+    return dict(line.split("=",1) for line in result.stdout.splitlines() if "=" in line)
+
+
+def launch_desktop(identifier):
+    """Only system-owned launchers and a single active local graphical user."""
+    import pwd
+    if not re.fullmatch(r"usr/(?:local/)?share/applications/[a-zA-Z0-9_.+-]+\.desktop",identifier):
+        raise ActionError("仅支持系统应用目录中的标准桌面入口。",422)
+    path=Path("/")/identifier
+    for entry in (path,*path.parents):
+        info=entry.lstat()
+        if stat.S_ISLNK(info.st_mode) or info.st_uid!=0 or info.st_mode & 0o022:
+            raise ActionError("桌面入口或目录权限不符合要求。",403)
+    if not path.is_file() or path.stat().st_size>128000:
+        raise ActionError("桌面入口不可用。",422)
+    import configparser
+    config=configparser.ConfigParser(interpolation=None,strict=False)
+    try:
+        config.read(path,encoding="utf8")
+        app=config["Desktop Entry"]
+        if (app.get("Type")!="Application" or app.getboolean("Hidden",False)
+                or app.getboolean("NoDisplay",False) or app.getboolean("Terminal",False)):
+            raise ActionError("只能启动可见的图形应用。",403)
+    except (configparser.Error,KeyError,ValueError):
+        raise ActionError("桌面入口格式无效。",422)
+    sessions=run_fixed(["/usr/bin/loginctl","list-sessions","--no-legend","--no-pager"],5)
+    users=[]
+    for line in sessions.stdout.splitlines()[:64]:
+        if not line.split() or not re.fullmatch(r"[a-zA-Z0-9]+",line.split()[0]):
+            continue
+        details=run_fixed(["/usr/bin/loginctl","show-session",line.split()[0],
+                           "-p","User","-p","Active","-p","Type","-p","Remote","-p","Class"],5)
+        props=dict(row.split("=",1) for row in details.stdout.splitlines() if "=" in row)
+        if (props.get("Active")=="yes" and props.get("Remote")=="no"
+                and props.get("Class")=="user" and props.get("Type") in {"x11","wayland"}
+                and props.get("User","").isdigit() and 1000<=int(props["User"])<65534):
+            users.append(pwd.getpwuid(int(props["User"])).pw_name)
+    if len(users)!=1 or not re.fullmatch(r"[a-z_][a-z0-9_-]*",users[0]):
+        raise ActionError("需要唯一活跃的本地图形用户会话。",409)
+    result=run_fixed([SYSTEMD_RUN,"--quiet","--collect","--user","--machine="+users[0]+"@.host",
+                      "--property=Type=exec","--","/usr/bin/gio","launch",str(path)],15)
+    if result.returncode:
+        raise ActionError("无法连接图形用户的 systemd 会话，请检查用户总线及 gio。",409)
+    return {"message":"已提交至图形用户会话，请在远程桌面确认窗口。"}
+
 def main(argv:list[str])->int:
     if os.geteuid()!=0: raise ActionError("此固定操作必须通过 HDM 限定的 sudo 权限调用。",403)
+    if len(argv)==2 and argv[0]=="rustdesk":
+        print(json.dumps(rustdesk(argv[1])))
+        return 0
+    if len(argv)==2 and argv[0]=="launch":
+        print(json.dumps(launch_desktop(argv[1])))
+        return 0
+    if argv==["history"]:
+        ensure_storage()
+        print(json.dumps({"items":task_io.history(STATE_DIR)},ensure_ascii=False))
+        return 0
     if argv==["status"]: print(json.dumps(task_status(),ensure_ascii=False)); return 0
     if len(argv)==2 and argv[0] in {"plan-install","plan-remove"}: print(json.dumps(build_plan(argv[0].removeprefix("plan-"),argv[1]),ensure_ascii=False)); return 0
     if len(argv)==3 and argv[0] in {"start-install","start-remove"}: print(json.dumps(start_action(argv[0].removeprefix("start-"),argv[1],argv[2]),ensure_ascii=False)); return 0

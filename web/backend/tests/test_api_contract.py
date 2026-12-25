@@ -375,6 +375,21 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
 
 
+    def test_management_actions_require_auth_and_confirmation(self):
+        for path in ("tasks", "rustdesk", "software/search?q=htop"):
+            self.assertEqual(self.client.get("/api/v1/" + path).status_code, 401)
+        for path, payload in (("rustdesk", {"action":"restart"}),
+                              ("software/launch", {"identifier":"usr/share/applications/test.desktop"})):
+            response = self.client.post("/api/v1/" + path, headers=self.headers, json={**payload,"confirm":False})
+            self.assertEqual(response.status_code, 422)
+
+    def test_changed_rollback_target(self):
+        from unittest.mock import patch
+        with patch("hdm_web.main.privileged_status", return_value={"rollback_target":"5.6.5"}):
+            response = self.client.post("/api/v1/update/rollback", headers=self.headers,
+                                        json={"confirm":True,"target":"5.6.6"})
+            self.assertEqual(response.status_code, 409)
+
     def test_software_package_plan_requires_auth_and_uses_typed_operation(self):
         from unittest.mock import patch
         self.assertEqual(self.client.post("/api/v1/software/plan", json={"action": "install", "package": "firefox"}).status_code, 401)

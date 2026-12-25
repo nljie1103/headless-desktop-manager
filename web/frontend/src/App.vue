@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import TaskHistory from './TaskHistory.vue'
+import PackageCatalog from './PackageCatalog.vue'
+import RustDeskService from './RustDeskService.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { chooseDesktopResolution, normalizeDesktopPixelRatio, shouldRestoreDesktopResolution } from './desktopSizing'
 
@@ -47,6 +50,19 @@ const softwareActionError = ref('')
 const softwarePlan = ref<Json | null>(null)
 const softwarePlanVisible = ref(false)
 const softwareTask = ref<Json | null>(null)
+const taskError = ref('')
+const updateTaskError = ref('')
+const updateTaskLoading = ref(false)
+const historyRefresh = ref(0)
+const launchNote = ref('')
+async function launchApp(app: Json) {
+  if (!window.confirm('确认在当前图形桌面启动 '+app.name+'？')) return
+  launchNote.value = ''
+  try {
+    const result = await api('/api/v1/software/launch', {method:'POST', body:JSON.stringify({identifier:app.id, confirm:true})}) as Json
+    launchNote.value = result.message
+  } catch(e) { launchNote.value = e instanceof Error ? e.message : '启动失败' }
+}
 const softwareTaskLoading = ref(false)
 let softwareTaskTimer: ReturnType<typeof setInterval> | undefined
 const updateInfo = ref<Json | null>(null)
@@ -55,10 +71,10 @@ const updateLoading = ref(false)
 const updateInstalling = ref(false)
 const updateError = ref('')
 const installedVersions = computed(() => updateTask.value?.versions ?? [])
-const canRollback = computed(() => installedVersions.value.some((item: Json) => !item.current))
+const canRollback = computed(() => Boolean(updateTask.value?.rollback_target))
 let updatePollTimer: ReturnType<typeof setInterval> | undefined
 const softwareQuery = ref('')
-const softwareView = ref<'apps' | 'packages'>('apps')
+const softwareView = ref<'apps' | 'packages' | 'catalog'>('apps')
 const desktopStage = ref<HTMLElement | null>(null)
 const desktopScreen = ref<HTMLElement | null>(null)
 const desktopViewport = ref<HTMLElement | null>(null)
@@ -391,6 +407,7 @@ function resetSession() {
   overview.value = null
   diagnosis.value = null
   software.value = null
+  taskError.value = updateTaskError.value = launchNote.value = ''
   softwareTask.value = null
   softwarePlan.value = null
   softwarePlanVisible.value = false
@@ -888,22 +905,24 @@ function startSoftwareTaskPolling() {
 async function refreshSoftwareTask() {
   if (!connected.value || softwareTaskLoading.value) return
   softwareTaskLoading.value = true
-  softwareActionError.value = ''
+  taskError.value = ''
   try {
-    const previousUpdatedAt = softwareTask.value?.updated_at
-    softwareTask.value = await api('/api/v1/software/task') as Json
+    const previousTask = softwareTask.value
+    const snapshot = await api('/api/v1/software/task') as Json
+    if (!connected.value || previousTask !== softwareTask.value) return
+    softwareTask.value = snapshot
     if (softwareTask.value.status === 'running') {
       startSoftwareTaskPolling()
     } else {
       stopSoftwareTaskPolling()
-      if (softwareTask.value.status === 'success' && softwareTask.value.updated_at !== previousUpdatedAt) {
+      if (softwareTask.value.status === 'success' && (softwareTask.value.task_id !== previousTask?.task_id || previousTask?.status !== "success" || softwareTask.value.updated_at !== previousTask?.updated_at)) {
         if (software.value) void loadSoftware()
         if (desktopInventory.value) void loadDesktopInventory()
         void loadData()
       }
     }
   } catch (e) {
-    softwareActionError.value = e instanceof Error ? e.message : '读取软件任务失败。'
+    taskError.value = e instanceof Error ? e.message : '读取软件任务失败。'
   } finally {
     softwareTaskLoading.value = false
   }
@@ -961,6 +980,7 @@ function cancelSoftwarePlan() {
 }
 
 async function loadTaskCenter() {
+  historyRefresh.value++
   await Promise.all([refreshSoftwareTask(), refreshUpdateTask()])
 }
 async function loadUpdateInfo() {
@@ -976,21 +996,25 @@ async function loadUpdateInfo() {
   }
 }
 async function refreshUpdateTask() {
-  if (!connected.value) return
+  if (!connected.value || updateTaskLoading.value) return
+  updateTaskLoading.value = true
+  updateTaskError.value = ''
   try {
-    const previousUpdatedAt = updateTask.value?.updated_at
-    updateTask.value = await api('/api/v1/update/task') as Json
+    const previousTask = updateTask.value
+    const snapshot = await api('/api/v1/update/task') as Json
+    if (!connected.value || previousTask !== updateTask.value) return
+    updateTask.value = snapshot
     if (updateTask.value.status === 'running') startUpdatePolling()
     else {
       stopUpdatePolling()
-      if (updateTask.value.status === 'success' && updateTask.value.updated_at !== previousUpdatedAt) {
+      if (updateTask.value.status === 'success' && (updateTask.value.task_id !== previousTask?.task_id || previousTask?.status !== "success" || updateTask.value.updated_at !== previousTask?.updated_at)) {
         void loadUpdateInfo()
         void loadData()
       }
     }
   } catch (e) {
-    updateError.value = e instanceof Error ? e.message : '读取更新任务失败。'
-  }
+    updateTaskError.value = e instanceof Error ? e.message : '读取更新任务失败。'
+  } finally { updateTaskLoading.value = false }
 }
 function startUpdatePolling() {
   if (updatePollTimer) return
@@ -1011,13 +1035,13 @@ async function copyUpdateDigest() {
 }
 async function rollbackPreviousRelease() {
   if (updateInstalling.value) return
-  const previous = (updateTask.value?.versions ?? []).find((item: Json) => !item.current)
+  const previous = updateTask.value?.rollback_target
   if (!previous) {
     updateError.value = '没有可回滚的历史版本。'
     return
   }
   const confirmed = window.confirm(
-    '确定将 HDM 从当前版本回滚到 v' + previous.version + '？只切换 HDM 管理器代码，不会更改系统桌面或 RustDesk。'
+    '确定将 HDM 从当前版本回滚到 v' + previous + '？只切换 HDM 管理器代码，不会更改系统桌面或 RustDesk。'
   )
   if (!confirmed) return
   updateInstalling.value = true
@@ -1025,7 +1049,7 @@ async function rollbackPreviousRelease() {
   try {
     await api('/api/v1/update/rollback', {
       method: 'POST',
-      body: JSON.stringify({ confirm: true }),
+      body: JSON.stringify({ confirm: true, target: previous }),
     })
     await refreshUpdateTask()
     startUpdatePolling()
@@ -1147,7 +1171,7 @@ function selectPage(id: Page) {
             </div>
           </template>
 
-          <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor，只读展示</p></div></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
+          <template v-else-if="page === 'diagnosis'"><section class="panel full-panel"><div class="panel-heading"><div><h3>系统诊断结果</h3><p>来自 HDM Doctor</p></div><el-button :loading="loading" @click="loadData()">重新诊断</el-button></div><div v-for="(item, index) in findings" :key="index" class="diagnosis-row"><span class="status-pill" :class="statusClass(item.level)">{{ statusLabel(item.level) }}</span><div><b>{{ item.title ?? item.name ?? item.code }}</b><p>{{ item.detail ?? item.message }}</p><small>{{ item.next_action ?? '' }}</small></div></div></section></template>
 
           <template v-else-if="page === 'desktop-env'">
             <section class="panel full-panel">
@@ -1318,16 +1342,19 @@ function selectPage(id: Page) {
                 <div class="software-tabs">
                   <button :class="{ selected: softwareView === 'apps' }" @click="softwareView = 'apps'">桌面应用</button>
                   <button :class="{ selected: softwareView === 'packages' }" @click="softwareView = 'packages'">全部软件包</button>
+                  <button :class="{ selected: softwareView === 'catalog' }" @click="softwareView = 'catalog'">仓库搜索</button>
                 </div>
-                <el-input v-model="softwareQuery" clearable placeholder="搜索名称、包名或版本…" />
+                <el-input v-model="softwareQuery" clearable :placeholder="softwareView==='catalog' ? '搜索 APT 包名…' : '搜索名称、包名或版本…'" />
               </div>
+              <div v-if="launchNote" class="software-note" role="status">{{ launchNote }}</div>
               <div v-if="softwareError" class="error-banner">{{ softwareError }}</div>
               <div v-if="softwareLoading && !software" class="empty-large"><b>正在扫描已安装软件…</b></div>
+              <PackageCatalog v-else-if="softwareView==='catalog'" :api="api" :query="softwareQuery" :busy="softwareActionLoading || softwareTask?.status==='running'" @install="requestSoftwareAction('install',$event)" />
               <template v-else-if="softwareView === 'apps'">
                 <div class="application-grid">
                   <article v-for="app in filteredApps" :key="app.id" class="application-card">
                     <div class="application-icon">▣</div>
-                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.id }}</code></div>
+                    <div class="application-copy"><b>{{ app.name }}</b><small>{{ app.description || app.categories?.join(' · ') || '桌面应用' }}</small><code>{{ app.id }}</code><button class="text-button" @click="launchApp(app)">启动应用</button></div>
                   </article>
                   <div v-if="!filteredApps.length" class="empty-state">没有匹配的桌面应用。</div>
                 </div>
@@ -1339,11 +1366,11 @@ function selectPage(id: Page) {
                   <div v-if="!filteredPackages.length" class="empty-state">没有匹配的软件包。</div>
                 </div>
               </template>
-              <div class="software-note">安装和卸载通过受限系统代理执行。每次操作先显示 APT 变更预览，阻止隐式移除其他软件包；卸载不会执行 purge 或 autoremove。桌面应用启动和软件源管理将在后续阶段接入。</div>
+              <div class="software-note">安装和卸载通过受限系统代理执行。每次操作先显示 APT 变更预览，阻止隐式移除其他软件包；卸载不会执行 purge 或 autoremove。启动应用需要唯一活跃的本地图形用户会话。</div>
             </section>
           </template>
 
-          <template v-else-if="page === 'rustdesk'"><section class="panel full-panel"><div class="panel-heading"><div><h3>RustDesk 客户端</h3><p>服务运行状态不等于外部远程连接成功</p></div></div><div class="detail-grid"><div><small>服务状态</small><b>{{ statusLabel(rustdesk.service) }}</b></div><div><small>外部连接</small><b>未实测</b></div><div><small>认证状态</small><b>未实测</b></div><div><small>HDM 版本</small><b>v{{ version }}</b></div></div></section></template>
+          <RustDeskService v-else-if="page === 'rustdesk'" :api="api" />
 
           <template v-else-if="page === 'updates'">
             <section class="panel full-panel update-panel">
@@ -1351,7 +1378,7 @@ function selectPage(id: Page) {
                 <div><h3>HDM 在线更新</h3><p>仅检查并安装 GitHub 最新正式 Release，不会自动安装开发分支代码。</p></div>
                 <span class="section-tag">STABLE CHANNEL</span>
               </div>
-              <div v-if="updateError" class="error-banner">{{ updateError }}</div>
+              <div v-if="updateError || updateTaskError" class="error-banner">{{ updateError || updateTaskError }}</div>
               <div class="update-version-grid">
                 <div><small>当前安装版本</small><b>v{{ updateTask?.current_version ?? updateInfo?.current_version ?? version }}</b></div>
                 <div><small>最新正式版本</small><b>{{ updateInfo?.latest_version ? 'v' + updateInfo.latest_version : '—' }}</b></div>
@@ -1373,7 +1400,7 @@ function selectPage(id: Page) {
               <div class="update-task">
                 <div class="update-section-title"><b>已安装版本</b><small>旧版本目录保留，可回滚</small></div>
                 <div v-if="installedVersions.length" class="update-version-history">
-                  <div v-for="item in installedVersions" :key="item.tag"><b>v{{ item.version }}</b><span>{{ item.current ? '当前使用' : '可回滚' }}</span></div>
+                  <div v-for="item in installedVersions" :key="item.tag"><b>v{{ item.version }}</b><span>{{ item.current ? '当前使用' : item.version === updateTask?.rollback_target ? '可回滚' : '已保留' }}</span></div>
                 </div>
                 <div v-else class="update-history-empty">尚未读取到已安装版本记录。</div>
               </div>
@@ -1390,6 +1417,7 @@ function selectPage(id: Page) {
             <section class="panel full-panel task-center-panel">
               <div class="panel-heading"><div><h3>后台任务</h3><p>自动刷新任务状态；安装和卸载任务独立于 Web 请求运行。</p></div><el-button :loading="softwareTaskLoading" @click="loadTaskCenter">刷新任务</el-button></div>
               <div v-if="softwareActionError" class="error-banner">{{ softwareActionError }}</div>
+              <div v-if="taskError || updateTaskError" class="error-banner">{{ taskError || updateTaskError }}</div>
               <article class="task-card">
                 <div class="task-card-heading"><div><b>软件包管理</b><small>{{ softwareTask?.package ? softwareTask.package : '尚无软件包操作' }}</small></div><span class="status-pill" :class="softwareTask?.status === 'success' ? 'good' : softwareTask?.status === 'failed' ? 'bad' : softwareTask?.status === 'running' ? 'warning' : 'muted'">{{ softwareTask?.status === 'success' ? '已完成' : softwareTask?.status === 'failed' ? '失败' : softwareTask?.status === 'running' ? '正在执行' : '暂无任务' }}</span></div>
                 <p>{{ softwareTask?.message ?? '在软件中心安装或卸载软件包后，任务会显示在这里。' }}</p>
@@ -1403,6 +1431,9 @@ function selectPage(id: Page) {
                 <pre class="task-log">{{ updateTask?.log_tail || '暂无更新日志。' }}</pre>
                 <div class="task-card-actions"><button class="text-button" @click="selectPage('updates')">打开在线更新 →</button></div>
               </article>
+              <TaskHistory :api="api" :busy="softwareActionLoading || softwareTask?.status==='running'"
+                :revision="[historyRefresh,softwareTask?.task_id,softwareTask?.status,updateTask?.task_id,updateTask?.status].join(':')"
+                @retry="requestSoftwareAction" />
             </section>
           </template>
         <div v-if="softwarePlanVisible && softwarePlan" class="software-confirm-overlay" role="presentation" @click.self="cancelSoftwarePlan">

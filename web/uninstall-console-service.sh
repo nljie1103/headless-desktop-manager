@@ -89,6 +89,10 @@ if [[ -f $SYSTEM_SUDOERS ]]; then
 fi
 [[ ! -f $HELPER ]] || rm -- "$HELPER"
 [[ ! -f $SYSTEM_HELPER ]] || rm -- "$SYSTEM_HELPER"
+io_module=/usr/local/sbin/hdm_task_io.py
+if [[ -f $io_module && ! -L $io_module && $(stat -c '%u' "$io_module") == 0 ]] && grep -Fq "atomic snapshots for HDM's fixed operation helpers" "$io_module"; then
+  rm -- "$io_module"
+fi
 if [[ -f $START ]]; then
   rm -- "$START"
   rmdir /usr/local/lib/hdm-web 2>/dev/null || true

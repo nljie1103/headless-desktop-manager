@@ -33,7 +33,8 @@ from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedD
 from .traffic import DesktopTrafficController
 from .path_prefix import AccessPathMiddleware
 from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
-from . import system_actions
+from . import system_actions, catalog
+import subprocess
 
 
 @asynccontextmanager
@@ -213,13 +214,25 @@ async def update_release_info():
 @app.get("/api/v1/update/task", dependencies=[Depends(require_bearer)])
 async def update_task_status():
     try:
-        return await asyncio.to_thread(privileged_status)
+        state = await asyncio.to_thread(privileged_status)
+        state.pop("history", None)
+        active = app.state.update_task
+        if active and not active.done() and state.get("status") != "running":
+            return {**state, "status": "running", "message": "正在同步更新状态…"}
+        if active and active.done() and not active.cancelled() and active.exception():
+            app.state.update_task = None
+            raise UpdateError("更新代理异常退出，请检查日志与当前版本。")
+        return state
     except UpdateError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+class RollbackRequest(UpdateInstallRequest):
+    target: StrictStr | None = Field(default=None, pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
+
+
 @app.post("/api/v1/update/rollback", status_code=202, dependencies=[Depends(require_bearer)])
-async def rollback_previous_release(request: UpdateInstallRequest):
+async def rollback_previous_release(request: RollbackRequest):
     if request.confirm is not True:
         raise HTTPException(status_code=422, detail="Explicit confirmation is required.")
     async with app.state.update_lock:
@@ -232,7 +245,9 @@ async def rollback_previous_release(request: UpdateInstallRequest):
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if state.get("status") == "running":
             raise HTTPException(status_code=409, detail="An HDM update is already running.")
-        app.state.update_task = asyncio.create_task(asyncio.to_thread(start_rollback))
+        if request.target and state.get("rollback_target") != request.target:
+            raise HTTPException(status_code=409, detail="回滚目标已变化，请刷新并重新确认。")
+        app.state.update_task = asyncio.create_task(asyncio.to_thread(start_rollback, request.target))
     return {"status": "starting", "message": "Rollback to the previous installed release accepted."}
 
 
@@ -318,6 +333,66 @@ async def software_package_task():
         return await asyncio.to_thread(system_actions.status)
     except system_actions.SystemActionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+class LaunchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    identifier: StrictStr = Field(max_length=256)
+    confirm: StrictBool
+
+
+class ServiceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "stop", "restart"]
+    confirm: StrictBool
+
+
+async def system_call(operation, *args):
+    try:
+        return await asyncio.to_thread(operation, *args)
+    except system_actions.SystemActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/software/search", dependencies=[Depends(require_bearer)])
+async def search_packages(q: str, page: int = 1):
+    if not 2 <= len(q.strip()) <= 100 or not 1 <= page <= 10000:
+        raise HTTPException(status_code=422, detail="请输入 2 至 100 个字符及有效页码。")
+    try:
+        return await asyncio.to_thread(catalog.search, q, page)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=503, detail="无法读取 APT 本地索引，请检查软件源。") from exc
+
+
+@app.get("/api/v1/tasks", dependencies=[Depends(require_bearer)])
+async def history():
+    records = await system_call(system_actions.history)
+    try:
+        records["items"].extend((await asyncio.to_thread(privileged_status)).get("history", []))
+    except UpdateError:
+        records["warning"] = "更新任务记录暂不可用。"
+    records["items"].sort(key=lambda t: t.get("updated_at", 0), reverse=True)
+    records["items"] = records["items"][:50]
+    return records
+
+
+@app.get("/api/v1/rustdesk", dependencies=[Depends(require_bearer)])
+async def rustdesk_status():
+    return await system_call(system_actions.rustdesk, "status")
+
+
+@app.post("/api/v1/rustdesk", dependencies=[Depends(require_bearer)])
+async def rustdesk_service(request: ServiceRequest):
+    if not request.confirm:
+        raise HTTPException(status_code=422, detail="请明确确认服务操作。")
+    return await system_call(system_actions.rustdesk, request.action)
+
+
+@app.post("/api/v1/software/launch", dependencies=[Depends(require_bearer)])
+async def launch(request: LaunchRequest):
+    if not request.confirm:
+        raise HTTPException(status_code=422, detail="请确认启动应用。")
+    return await system_call(system_actions.launch, request.identifier)
 
 
 @app.get("/api/v1/system/desktop-environments", dependencies=[Depends(require_bearer)])
