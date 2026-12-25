@@ -6,7 +6,7 @@
 
 安装、维护 XFCE / GNOME / MATE，管理登录界面、图形协议、显示输出与远程控制。
 
-[![Version](https://img.shields.io/badge/Version-v5.6.9-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.10-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux-454c55?style=for-the-badge&logo=linux)](docs/installation.md)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
@@ -121,3 +121,10 @@ Web 控制台提供用户名/密码登录、系统状态、诊断、软件清单
 一般桌面安装/切换/卸载和任意系统命令不会通过 Web 暴露。
 架构和部署方式见
 [Web Console 架构说明](docs/web-console-architecture.md)。
+
+## 双模式桌面与 RustDesk 同屏
+
+- 首次使用时自主选择独立虚拟桌面或系统桌面，分别设置桌面环境、图形协议、登录管理器、显示输出与远程访问方式。保存前提示不兼容的组合。
+- 系统同屏要求已登录且未锁定的单屏 X11 会话和正在运行的 RustDesk 服务。网页连接需在原桌面确认，无法核实同屏时拒绝共享。锁屏或切换会话会结束共享。
+- 独立网页桌面新增 Xvfb 输出和 Plasma 的 X11 会话。已有 VNC 和原生 RDP 需要预先配置，RDP 使用外部客户端。
+- 可单独确认将已安装的登录管理器和显示输出配置写入下次启动，并可恢复备份。保存选择和启动共享均不会自动重启主机。

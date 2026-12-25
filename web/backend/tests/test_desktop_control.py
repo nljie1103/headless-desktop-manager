@@ -21,6 +21,9 @@ class DesktopControlTests(unittest.TestCase):
             self.addCleanup(change.stop)
 
     def call(self,*args):
+        if len(args)==3:
+            p=controller.policy.upgrade(dict(desktop=args[1],protocol=args[2]))
+            args=[args[0],*(p[k] for k in controller.policy.KEYS)]
         return controller.control(list(args),io,ValueError)
 
     def test_no_implicit_choice_or_stale_start(self):
@@ -42,7 +45,7 @@ class DesktopControlTests(unittest.TestCase):
                     run.assert_not_called()
                     self.call("start",env,protocol)
                     command=run.call_args.args[0]
-                    self.assertEqual(command[-4:-1],[controller.INSTALL,protocol,env])
+                    self.assertEqual(command[-6:-1],[controller.INSTALL,"web","tigervnc",protocol,env])
                     self.assertIn("--no-block",command)
 
     def test_external_never_starts_managed_unit(self):

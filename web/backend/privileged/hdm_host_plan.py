@@ -1,0 +1,129 @@
+#!/usr/bin/python3 -I
+"""HDM host boot plan. Only fixed paths and installed managers. No live restart."""
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path("/var/lib/hdm-desktop-control")
+BACKUP = ROOT/"boot-backup.json"
+FILES = {
+    "manager": Path("/etc/X11/default-display-manager"),
+    "unit": Path("/etc/systemd/system/display-manager.service"),
+    "dummy": Path("/etc/X11/xorg.conf.d/20-hdm-dummy.conf"),
+    "vkms": Path("/etc/modules-load.d/hdm-vkms.conf"),
+}
+MANAGERS={"gdm3":("gdm3","gdm"),"lightdm":("lightdm",),"sddm":("sddm",)}
+DUMMY=Path("/usr/local/lib/hdm-web/hdm-dummy.conf")
+
+
+def require(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+
+def snapshot(key):
+    path=FILES[key]
+    for parent in path.parents:
+        if parent.exists():
+            st=parent.lstat()
+            require(stat.S_ISDIR(st.st_mode) and not st.st_uid and not st.st_mode & 0o022,"ownership")
+    try:
+        st=path.lstat()
+    except FileNotFoundError:
+        return None
+    require(not st.st_uid,"ownership")
+    if key=="unit":
+        require(stat.S_ISLNK(st.st_mode),"manager")
+        require(path.name=="display-manager.service","manager")
+        return os.readlink(path)
+    require(stat.S_ISREG(st.st_mode) and st.st_size<65536 and not st.st_mode & 0o022,"ownership")
+    text=path.read_text()
+    if key=="dummy":
+        require("Managed by HDM" in text,"custom")
+    if key=="vkms":
+        require(text.strip()=="vkms","custom")
+    return text
+
+
+def replace(path, value, link=False, private=False):
+    if value is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True,exist_ok=True,mode=0o755)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        stage=Path(tmp)/"new"
+        if link:
+            stage.symlink_to(value)
+        else:
+            stage.write_text(value)
+            stage.chmod(0o600 if private else 0o644)
+        stage.replace(path)
+
+
+def plan(profile):
+    manager=profile["manager"]
+    output=profile["output"]
+    changes={}
+    if manager=="none":
+        changes["unit"]="/dev/null"
+        changes["manager"]=None
+    elif manager!="keep":
+        names=MANAGERS[manager]
+        executable=next((Path("/usr/sbin")/n for n in names if (Path("/usr/sbin")/n).is_file()),None)
+        executable=executable or next((Path("/usr/bin")/n for n in names if (Path("/usr/bin")/n).is_file()),None)
+        unit=next((Path("/lib/systemd/system")/(n+".service") for n in names
+                   if (Path("/lib/systemd/system")/(n+".service")).is_file()),None)
+        require(executable and unit and os.access(executable,os.X_OK),"manager")
+        changes.update(manager=str(executable)+"\n",unit=str(unit.resolve(strict=True)))
+    if output!="keep":
+        require(output in ("dummy","physical","vkms"),"output")
+        if output=="dummy":
+            require(Path("/usr/lib/xorg/modules/drivers/dummy_drv.so").is_file(),"dummy")
+        if output=="vkms":
+            require(subprocess.run(["/usr/sbin/modinfo","vkms"],capture_output=True,timeout=5).returncode==0,"vkms")
+        if output=="physical":
+            require(any(path.read_text().strip()=="connected" and "Virtual" not in path.parent.name
+                        for path in Path("/sys/class/drm").glob("card*-*/status")),"physical")
+        changes["dummy"]=DUMMY.read_text() if output=="dummy" else None
+        changes["vkms"]="vkms\n" if output=="vkms" else None
+    return changes
+
+
+def apply(operation,profile):
+    require(profile.get("mode")=="system","profile")
+    if operation=="restore":
+        record=json.loads(BACKUP.read_text())
+        before=record["after"]
+        after=record["before"]
+        require(all(snapshot(k)==v for k,v in before.items()),"drift")
+    else:
+        require(operation=="prepare" and not BACKUP.exists(),"backup")
+        after=plan(profile)
+        before={k:snapshot(k) for k in after}
+        require(after!=before,"unchanged")
+        replace(BACKUP,json.dumps({"before":before,"after":after}),private=True)
+    try:
+        for key,value in after.items():
+            replace(FILES[key],value,key=="unit")
+        subprocess.run(["/usr/bin/systemctl","daemon-reload"],timeout=12,check=True)
+    except Exception:
+        for key,value in before.items():
+            replace(FILES[key],value,key=="unit")
+        if operation=="prepare":
+            BACKUP.unlink()
+        raise
+    if operation=="restore":
+        BACKUP.unlink()
+
+
+if __name__=="__main__":
+    require(os.geteuid()==0 and len(sys.argv)==2,"usage")
+    try:
+        apply(sys.argv[1],json.loads((ROOT/"profile.json").read_text()))
+    except ValueError as exc:
+        print(str(exc))
+        sys.exit(1)

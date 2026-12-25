@@ -77,6 +77,9 @@ fi
 usermod -a -G hdm-desktop hdm-web
 install -d -o root -g root -m 0755 /var/lib/hdm-desktop-control /usr/local/lib/hdm-web
 install -o root -g root -m 0755 web/desktop-session.sh web/install-desktop.sh /usr/local/lib/hdm-web/
+install -o root -g root -m 0644 web/backend/privileged/hdm-dummy.conf /usr/local/lib/hdm-web/
+install -o root -g root -m 0755 web/backend/privileged/hdm_host_plan.py web/backend/privileged/hdm_system_session.py /usr/local/lib/hdm-web/
+install -o root -g root -m 0644 web/backend/hdm_web/hdm_desktop_policy.py /usr/local/sbin/
 install -o root -g root -m 0644 web/backend/privileged/hdm_desktop_control.py /usr/local/sbin/
 install -o root -g root -m 0644 web/backend/privileged/hdm_task_io.py /usr/local/sbin/hdm_task_io.py
 install -o root -g root -m 0755 web/backend/privileged/hdm-web-system /usr/local/sbin/hdm-web-system

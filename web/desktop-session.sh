@@ -18,6 +18,7 @@ case "$HDM_SESSION" in
     if [[ ! -e $panel && -f /etc/xdg/xfce4/panel/default.xml ]]; then
       cp /etc/xdg/xfce4/panel/default.xml "$panel"
     fi ;;
+  kde) export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true; session_cmd=(startplasma-x11) ;;
   mate) export XDG_CURRENT_DESKTOP=MATE; session_cmd=(mate-session) ;;
   gnome) export XDG_CURRENT_DESKTOP=GNOME LIBGL_ALWAYS_SOFTWARE=1; session_cmd=(gnome-shell --x11) ;;
   *) exit 2 ;;
@@ -45,7 +46,11 @@ case "$HDM_SCREEN" in
     esac ;;
   *) exit 2 ;;
 esac
-Xtigervnc "$DISPLAY" -geometry 1600x900 -depth 24 -auth "$XAUTHORITY" -nolisten tcp "${rfb[@]}" &
+case "${HDM_OUTPUT:-tigervnc}" in
+  tigervnc) Xtigervnc "$DISPLAY" -geometry 1600x900 -depth 24 -auth "$XAUTHORITY" -nolisten tcp "${rfb[@]}" & ;;
+  xvfb) Xvfb "$DISPLAY" -screen 0 1600x900x24 -auth "$XAUTHORITY" -nolisten tcp -noreset & ;;
+  *) exit 2 ;;
+esac
 xpid=$!
 trap 'rm -f -- "$RUNTIME_DIRECTORY/ready"; kill "$xpid" 2>/dev/null || true' EXIT
 for _ in {1..100}; do
@@ -53,7 +58,11 @@ for _ in {1..100}; do
   if timeout 2 xrandr --query >/dev/null 2>&1; then break; fi
   sleep 0.1
 done
-xrandr --query >/dev/null
+timeout 4 xrandr --query >/dev/null
+if [[ ${HDM_OUTPUT:-tigervnc} == xvfb ]]; then
+  X0tigervnc -display "$DISPLAY" "${rfb[@]}" &
+  for _ in {1..50}; do [[ -S $socket ]] && break; sleep .1; done
+fi
 [[ -S $socket ]] || exit 1
 chmod 0660 "$socket"
 dbus-run-session -- "${session_cmd[@]}" &

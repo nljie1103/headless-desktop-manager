@@ -33,7 +33,7 @@ from .display import DesktopDisplayController, DesktopDisplayError, UnsupportedD
 from .traffic import DesktopTrafficController
 from .path_prefix import AccessPathMiddleware
 from .updater import UpdateError, latest_release, privileged_status, start_install, start_rollback
-from . import system_actions, catalog
+from . import system_actions, catalog, hdm_desktop_policy as policy
 import subprocess
 
 
@@ -411,13 +411,16 @@ CONTROL = Path("/var/lib/hdm-desktop-control")
 
 def profile():
     try:
-        return json.loads((CONTROL / "profile.json").read_text())
+        value = policy.upgrade(json.loads((CONTROL / "profile.json").read_text()))
+        return value if not policy.issues(value) else {}
     except (OSError, ValueError):
         return {}
 
 
 def desktop_controller():
     choice = profile()
+    if choice.get("mode")=="system" or choice.get("access")=="rdp":
+        raise HTTPException(409,"共享会话仅允许在原桌面调整分辨率。")
     if choice.get("protocol") in {"wayland", "xorg"}:
         try:
             display = (CONTROL / "display").read_text().strip()
@@ -431,9 +434,34 @@ def desktop_controller():
 
 class DesktopProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    desktop: Literal["gnome", "xfce", "mate", "external"]
+    mode: Literal["virtual","system"]
+    manager: Literal["gdm3","lightdm","sddm","none","keep"]
+    output: Literal["physical","dummy","vkms","xvfb","tigervnc","keep"]
+    access: Literal["web","web-rustdesk","vnc","rdp"]
+    desktop: Literal["gnome", "xfce", "mate", "kde", "external"]
     protocol: Literal["xorg", "wayland", "vnc"]
     confirm: StrictBool = False
+
+
+SHARED = Path("/run/hdm-system-share")
+
+
+def desktop_socket(choice):
+    return SHARED/"user/rfb.sock" if choice.get("mode")=="system" else DESKTOP_RUNTIME/"rfb.sock"
+
+
+def rdp_active():
+    try:
+        return subprocess.run(["/usr/bin/systemctl","is-active","--quiet","xrdp.service"],
+                              timeout=4, check=False).returncode==0
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+
+@app.post("/api/v1/desktop/compatibility", dependencies=[Depends(require_bearer)])
+async def check_desktop(request: DesktopProfileRequest):
+    problems = policy.issues(request.model_dump())
+    return {"compatible":not problems,"issues":problems}
 
 
 @app.get("/api/v1/desktop/profile", dependencies=[Depends(require_bearer)])
@@ -447,24 +475,43 @@ async def desktop_profile():
         actual = await system_call(system_actions._call, ["desktop","status"])
         if not actual.get("busy"):
             result = {"state":"ready"} if managed_ready() else {"state":"failed","stage":"service"}
-    return {**choice, "ready": bool(choice) and choice.get("protocol") != "vnc" and managed_ready(), "setup": result}
+    ready = bool(choice) and choice.get("protocol") != "vnc" and managed_ready(choice)
+    if choice.get("access")=="rdp":
+        ready = await asyncio.to_thread(rdp_active)
+    if result.get("state")=="starting" and ready:
+        result={"state":"ready"}
+    identity={}
+    if ready and choice.get("mode")=="system":
+        try:
+            identity=json.loads((SHARED/"ready").read_text())
+        except (OSError,ValueError):
+            ready=False
+    return {**choice, "backup":(CONTROL/"boot-backup.json").is_file(), "ready":ready, "setup":result, "identity":identity}
 
 
 @app.post("/api/v1/desktop/profile/{operation}", dependencies=[Depends(require_bearer)])
-async def desktop_operation(operation: Literal["select","start","stop"], request: DesktopProfileRequest):
+async def desktop_operation(operation: Literal["select","start","stop","prepare","restore"], request: DesktopProfileRequest):
     if operation != "select" and not request.confirm:
         raise HTTPException(422, "请先确认桌面操作。")
     args = ["desktop", operation]
     if operation != "stop":
-        args.extend([request.desktop, request.protocol])
+        values = request.model_dump()
+        problems = policy.issues(values)
+        if problems:
+            raise HTTPException(422, " ".join(problems))
+        args.extend(values[k] for k in policy.KEYS)
     return await system_call(system_actions._call, args, 35)
 
 
-def managed_ready():
+def managed_ready(choice=None):
     # Opening test connections without an RFB handshake can blacklist the proxy.
-    socket = DESKTOP_RUNTIME / "rfb.sock"
+    choice = choice or profile()
+    if choice.get("access")=="rdp":
+        return False
+    runtime = SHARED if choice.get("mode")=="system" else DESKTOP_RUNTIME
+    socket = desktop_socket(choice)
     try:
-        return ((DESKTOP_RUNTIME / "ready").is_file() and socket.is_socket()
+        return ((runtime / "ready").is_file() and socket.is_socket()
                 and not socket.is_symlink() and not socket.stat().st_mode & 0o007
                 and os.access(socket, os.W_OK))
     except OSError:
@@ -477,10 +524,12 @@ async def desktop_status():
     assets_ready = (settings.novnc_dir / "core" / "rfb.js").is_file()
     choice = profile()
     managed = choice.get("protocol") in {"xorg","wayland"}
+    if choice.get("access")=="rdp":
+        return {"available":False,"configured":True,"reason":"请使用原生 RDP 客户端。"}
     if choice.get("protocol") not in {"vnc","xorg","wayland"}:
         return {"available":False, "configured":False, "reason":"请先选择桌面环境与屏幕技术。"}
     if managed:
-        vnc_ready = managed_ready()
+        vnc_ready = managed_ready(choice)
     else:
         listener_is_private = vnc_listener_is_loopback(settings.desktop_vnc_port)
         vnc_ready = listener_is_private and await can_connect_vnc(
@@ -582,7 +631,7 @@ async def desktop_websocket(websocket: WebSocket):
         return
     managed = choice.get("protocol") in {"xorg","wayland"}
     if managed:
-        if not managed_ready():
+        if not managed_ready(choice):
             await websocket.close(code=1013)
             return
     elif not vnc_listener_is_loopback(settings.desktop_vnc_port):
@@ -599,11 +648,20 @@ async def desktop_websocket(websocket: WebSocket):
     try:
         await websocket.accept(subprotocol="binary")
         reader, writer = await asyncio.wait_for(
-            asyncio.open_unix_connection(DESKTOP_RUNTIME / "rfb.sock")
+            asyncio.open_unix_connection(desktop_socket(choice))
             if managed else
             asyncio.open_connection(settings.desktop_vnc_host, settings.desktop_vnc_port),
             timeout=3,
         )
+        if choice.get("mode")=="system":
+            import socket as sockets
+            import struct
+            peer=writer.get_extra_info("socket")
+            pid,uid,_=struct.unpack("3i",peer.getsockopt(sockets.SOL_SOCKET,sockets.SO_PEERCRED,12))
+            identity=json.loads((SHARED/"ready").read_text())
+            if uid!=identity.get("uid") or not managed_ready(choice):
+                await websocket.close(code=4403)
+                return
         traffic = app.state.desktop_traffic
         await traffic.start_session()
         traffic_started = True
@@ -633,6 +691,13 @@ async def desktop_websocket(websocket: WebSocket):
             asyncio.create_task(browser_to_vnc()),
             asyncio.create_task(vnc_to_browser()),
         ]
+        if choice.get("mode")=="system":
+            async def guard():
+                while managed_ready(choice) and profile()==choice:
+                    if json.loads((SHARED/"ready").read_text())!=identity:
+                        return
+                    await asyncio.sleep(1)
+            tasks.append(asyncio.create_task(guard()))
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()

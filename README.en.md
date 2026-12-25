@@ -6,7 +6,7 @@
 
 Configure XFCE, GNOME or MATE, display outputs, graphical login sessions and remote access.
 
-[![Version](https://img.shields.io/badge/Version-v5.6.9-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
+[![Version](https://img.shields.io/badge/Version-v5.6.10-2473d1?style=for-the-badge)](https://github.com/nljie1103/headless-desktop-manager/releases)
 [![License](https://img.shields.io/badge/License-MIT-378a64?style=for-the-badge)](LICENSE)
 
 [简体中文](README.md) · **English** · [Releases](https://github.com/nljie1103/headless-desktop-manager/releases)
@@ -99,3 +99,7 @@ The existing RustDesk Server OSS module deploys the official Docker-based OSS ID
 
 On supported Debian/Ubuntu systemd hosts, HDM installation provisions a dedicated hdm-web service. Non-systemd containers retain the CLI/manual development mode. The Web Console provides username/password login, system status, diagnosis, software inventory, live resources, desktop-environment detection and browser remote desktop. After the installation progress bar, the first-run wizard configures public/LAN access, port (default 8765), advertised address, a random URL path, username and password. Terminal option 3 can change these later. Direct public HTTP and HTTPS reverse proxies are both supported; public HTTP does not provide TLS encryption. Arbitrary shell execution and general desktop/package mutations are not exposed.
 See the [Web Console architecture](docs/web-console-architecture.md).
+
+## Desktop modes
+
+Choose a virtual desktop or share one unlocked local X11 session with RustDesk. Sharing requires one active monitor, a matching RustDesk server and approval on the original screen. Boot changes require separate confirmation. Existing VNC and xrdp services require prior configuration.

@@ -619,7 +619,7 @@ async function readChoice(autoConnect=false) {
     const result=await api('/api/v1/desktop/profile') as Json
     if(serial!==setupSerial || !connected.value) return
     desktopChoice.value=result
-    if (page.value==='desktop' && result.desktop && result.setup?.state!=='starting') {
+    if (page.value==='desktop' && result.desktop && result.access!=='rdp' && result.setup?.state!=='starting') {
       desktopStatus.value=await api('/api/v1/desktop/status') as Json
       if(serial!==setupSerial || !connected.value) return
     }
@@ -628,26 +628,38 @@ async function readChoice(autoConnect=false) {
       return
     }
     if(result.setup?.state==='failed'){
-      const reasons:Json={locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
+      const reasons:Json={seat:'需要一个已解锁的本地图形用户会话。',protocol:'系统共享需要 X11，会话协议不匹配。',manager:'当前登录管理器与所选项不符。',display:'无法核对活动显示编号。',capture:'无法核实同屏。请核对桌面、单屏输出和当前用户的 RustDesk 捕获进程。',rustdesk:'请先安装并启动 RustDesk 本机服务。',rdp:'请检查已安装的 xrdp 服务及配置。',locked:'其他软件任务正在运行',packages:'软件包安装失败，请检查 APT 软件源',xfce_wayland:'当前软件源需要提供 XFCE 4.20 或以上版本',compatibility:'发行版不支持所选协议，未切换到其他协议',session:'图形会话未能完成启动',service:'系统服务启动失败'}
       setupError.value=reasons[result.setup.stage] || '桌面准备失败，请检查系统服务日志。'
     } else if(result.setup?.state==='starting'){
       setupTimer=setTimeout(()=>void readChoice(true),2000)
-    } else if(autoConnect && result.ready && page.value==='desktop') {
+    } else if(autoConnect && result.access!=='rdp' && result.ready && page.value==='desktop') {
       void connectDesktop()
     }
   } catch(e) { if(serial===setupSerial) setupError.value=e instanceof Error?e.message:'无法读取桌面配置。' }
 }
-async function manageDesktop(operation:string,desktop=desktopChoice.value.desktop,protocol=desktopChoice.value.protocol){
+async function manageDesktop(operation:string,choice:Json=desktopChoice.value){
   if(setupPending.value) return
-  if(operation==='stop' && !confirm('停止将关闭托管桌面中的所有程序，未保存的数据会丢失。确认停止？')) return
-  if(operation==='start' && !confirm('确定为 '+desktop.toUpperCase()+' / '+protocol+' 安装缺少的系统软件包并开启独立网页桌面？已有系统登录桌面不会切换。')) return
+  const {mode,desktop,protocol,manager,output,access}=choice
+  const system=mode==='system'
+  if(operation==='prepare' && !confirm('下次启动将应用登录管理器 '+manager+' 和输出 '+output+'。none 会关闭图形登录，显示配置错误可能导致黑屏。请确保有 SSH 恢复通道。确认备份并写入？')) return
+  if(operation==='restore' && !confirm('恢复原登录管理器和显示输出配置，下次启动生效。继续？')) return
+  if(operation==='stop' && !confirm(system?'仅停止网页共享，保留系统桌面与 RustDesk。确定继续？':'停止将关闭独立桌面中的所有程序。请先保存工作。确认停止？')) return
+  const prompt=system?'将检查本机登录会话和 RustDesk，按需安装屏幕共享组件。请在原桌面确认访问请求。继续？':
+    access==='rdp'?'启动已配置的 xrdp 服务？服务会按主机配置监听网络，HDM 不会修改防火墙。':
+    '确定安装 '+desktop.toUpperCase()+' / '+protocol+' / '+output+' 所需组件并开启独立网页桌面？'
+  if(operation==='start' && !confirm(prompt)) return
   setupPending.value=true
   setupError.value=''
   stopSetupPolling()
   try {
-    await api('/api/v1/desktop/profile/'+operation,{method:'POST',body:JSON.stringify({desktop,protocol,confirm:true})})
+    await api('/api/v1/desktop/profile/'+operation,{method:'POST',body:JSON.stringify({mode,desktop,protocol,manager,output,access,confirm:true})})
     if(!connected.value) return
-    if(operation==='select') selectPage('desktop')
+    if(operation==='select') {
+      desktopStatus.value=null
+      desktopDisplayInfo.value=null
+      desktopChoice.value=choice
+      selectPage('desktop')
+    }
     else {
       if(operation==='stop') disconnectDesktop()
       await readChoice(operation==='start')
@@ -657,11 +669,11 @@ async function manageDesktop(operation:string,desktop=desktopChoice.value.deskto
 }
 function openDesktop(){
   if (!desktopChoice.value.desktop) {selectPage('desktop-env');return}
-  if(desktopChoice.value.ready || desktopChoice.value.desktop==='external') void connectDesktop()
+  if(desktopChoice.value.ready || desktopChoice.value.access==='vnc') void connectDesktop()
   else void manageDesktop('start')
 }
 const deskStarting=computed(()=>setupPending.value || desktopChoice.value.setup?.state==='starting')
-const deskLabel=computed(()=>deskStarting.value?'正在准备桌面…':desktopChoice.value.ready || desktopChoice.value.desktop==='external'?'连接桌面':'一键开启网页桌面')
+const deskLabel=computed(()=>deskStarting.value?'正在准备桌面…':desktopChoice.value.ready || desktopChoice.value.access==='vnc'?'连接桌面':desktopChoice.value.mode==='system'?'开启同屏共享':'一键开启网页桌面')
 
 let desktopGeneration = 0
 async function connectDesktop() {
@@ -713,7 +725,7 @@ async function connectDesktop() {
       desktopFit.value = true
       client.scaleViewport = true
       desktopError.value = ''
-      void loadDesktopDisplay()
+      if(desktopChoice.value.mode!=='system') void loadDesktopDisplay()
       startDesktopStatsPolling()
       client.focus()
     })
@@ -762,7 +774,7 @@ async function connectDesktop() {
         desktopError.value = '桌面连接超时，请检查 VNC 服务和反向代理的 WebSocket 配置。'
         disconnectDesktop()
       }
-    }, 15000)
+    }, desktopChoice.value.mode==='system' ? 40000 : 15000)
   } catch (e) {
     desktopError.value = e instanceof Error ? e.message : '无法建立桌面连接'
     desktopConnecting.value = false
@@ -1246,7 +1258,7 @@ function selectPage(id: Page) {
 
           <template v-else-if="page === 'desktop-env'">
             <div v-if="setupError" class="error-banner">{{ setupError }}</div>
-            <DesktopChoice :saved="desktopChoice" :pending="setupPending" @save="(desktop,protocol)=>manageDesktop('select',desktop,protocol)" @stop="manageDesktop('stop')" />
+            <DesktopChoice :api="api" :saved="desktopChoice" :pending="setupPending" @save="manageDesktop('select',$event)" @stop="manageDesktop('stop')" />
             <section class="panel full-panel">
               <div class="panel-heading">
                 <div><h3>桌面环境检测</h3><p>只读识别已安装的软件包和系统提供的会话入口，不会修改当前桌面。</p></div>
@@ -1292,16 +1304,32 @@ function selectPage(id: Page) {
           </template>
 
           <template v-else-if="page === 'desktop'">
-            <section class="panel full-panel desktop-control-panel">
+            <section v-if="desktopChoice.access==='rdp'" class="panel full-panel">
+              <h3>原生 RDP</h3><p>使用主机已配置的 xrdp 登录桌面，不经过浏览器 VNC 代理。请在 RDP 客户端填写主机的实际地址和端口。</p>
+              <div v-if="setupError" class="error-banner">{{ setupError }}</div>
+              <p v-if="desktopChoice.ready">xrdp 服务运行中。此状态不代表外部网络可达。</p>
+              <el-button v-else type="primary" :loading="deskStarting" @click="manageDesktop('start')">启动 xrdp 服务</el-button>
+              <el-button @click="readChoice()">刷新状态</el-button>
+              <el-button @click="selectPage('desktop-env')">更改配置</el-button>
+            </section>
+            <section v-else class="panel full-panel desktop-control-panel">
               <div class="panel-heading">
-                <div><h3>浏览器远程桌面</h3><p>{{ desktopChoice.desktop?.toUpperCase() }} · {{ desktopChoice.protocol }} · 断开后保留会话</p></div>
+                <div><h3>{{ desktopChoice.mode==='system'?'系统桌面 · RustDesk 同屏':'浏览器远程桌面' }}</h3><p>{{ desktopChoice.desktop?.toUpperCase() }} · {{ desktopChoice.protocol }} · 断开后保留会话</p></div>
                 <span class="desktop-state" :class="{ online: desktopConnected }"><i></i>{{ desktopConnected ? '桌面已连接' : desktopConnecting ? '正在连接' : '尚未连接' }}</span>
               </div>
               <div v-if="setupError" class="error-banner">{{ setupError }}</div>
               <div class="desktop-capability-actions">
                 <el-button @click="selectPage('desktop-env')">更改桌面配置</el-button>
-                <el-button v-if="desktopChoice.ready" type="danger" plain @click="manageDesktop('stop')">停止网页桌面</el-button>
+                <template v-if="desktopChoice.mode==='system' && !desktopChoice.ready && !deskStarting">
+                  <el-button v-if="desktopChoice.backup" @click="manageDesktop('restore')">恢复启动配置（下次启动生效）</el-button>
+                  <el-button v-else-if="desktopChoice.manager!=='keep' || desktopChoice.output!=='keep'" @click="manageDesktop('prepare')">应用登录与输出到下次启动</el-button>
+                </template>
+                <el-button v-if="desktopChoice.ready" type="danger" plain @click="manageDesktop('stop')">{{ desktopChoice.mode==='system'?'结束网页共享':'停止网页桌面' }}</el-button>
               </div>
+              <p v-if="desktopChoice.mode==='system'" class="desktop-security-note">
+                {{ desktopChoice.identity?.display ? '已绑定会话 '+desktopChoice.identity.session+' · DISPLAY '+desktopChoice.identity.display+'。' : '' }}
+                请在原桌面接受共享请求。锁屏、切换用户或捕获进程退出会终止共享。
+              </p>
               <div ref="desktopStage" class="desktop-stage">
                 <div class="desktop-toolbar">
                   <div class="desktop-toolbar-left"><span class="desktop-app-name">{{ desktopName }}</span><span class="desktop-secure">受 HDM 登录会话保护</span></div>
@@ -1322,7 +1350,7 @@ function selectPage(id: Page) {
                 <div v-if="!desktopConnected" class="desktop-placeholder">
                   <div class="desktop-placeholder-icon">▣</div>
                   <b>{{ deskStarting ? '正在准备软件和图形会话，可离开页面后再回来。' : desktopConnecting ? '正在建立安全桌面连接…' : '准备连接 Linux 桌面' }}</b>
-                  <span>{{ desktopStatus?.managed && !desktopChoice.ready ? '首次开启会按所选组合安装所需组件。' : desktopStatus?.available === false ? desktopStatus.reason : '连接后可使用鼠标、键盘、全屏，并通过按钮手动传输文本剪贴板。' }}</span>
+                  <span>{{ desktopChoice.mode==='system' ? '只共享现有桌面，不启动其他图形会话。' : desktopStatus?.managed && !desktopChoice.ready ? '首次开启会按所选组合安装所需组件。' : desktopStatus?.available === false ? desktopStatus.reason : '连接后可使用鼠标、键盘、全屏，并通过按钮手动传输文本剪贴板。' }}</span>
                   <el-button v-if="!desktopConnecting" type="primary" :loading="deskStarting" :disabled="!desktopChoice.desktop" @click="openDesktop">{{ deskLabel }}</el-button>
                   </div>
                 </div>

@@ -9,6 +9,7 @@ SYSTEM_SUDOERS=/etc/sudoers.d/hdm-web-system
 SYSTEM_HELPER=/usr/local/sbin/hdm-web-system
 START=/usr/local/lib/hdm-web/start.sh
 have_unit=0
+[[ ! -e /var/lib/hdm-desktop-control/boot-backup.json ]] || { echo "请先在远程桌面恢复启动配置。" >&2; exit 1; }
 
 # Preflight every managed file before stopping or removing anything.
 if [[ -e $UNIT || -L $UNIT ]]; then
@@ -81,6 +82,18 @@ for managed in "$desktop_unit" "$desktop_setup" "$desktop_launcher"; do
   fi
 done
 if systemctl is-active --quiet hdm-desktop-setup.service; then echo "请等待桌面安装完成。" >&2; exit 1; fi
+if [[ $(systemctl show hdm-system-share.service -p Description --value 2>/dev/null || true) == 'HDM shared system desktop' ]]; then
+  systemctl stop hdm-system-share.service
+fi
+if grep -Fq 'HDM host boot plan' /usr/local/lib/hdm-web/hdm_host_plan.py 2>/dev/null; then
+  rm -f -- /usr/local/lib/hdm-web/hdm_host_plan.py /usr/local/lib/hdm-web/hdm-dummy.conf
+fi
+if grep -Fq 'HDM active seat bridge' /usr/local/lib/hdm-web/hdm_system_session.py 2>/dev/null; then
+  rm -f -- /usr/local/lib/hdm-web/hdm_system_session.py
+fi
+if grep -Fq 'Single compatibility policy shared' /usr/local/sbin/hdm_desktop_policy.py 2>/dev/null; then
+  rm -f -- /usr/local/sbin/hdm_desktop_policy.py
+fi
 if [[ -f $desktop_unit ]]; then systemctl stop hdm-desktop.service; fi
 if grep -Fq 'Fixed, explicitly selected desktop profiles' /usr/local/sbin/hdm_desktop_control.py 2>/dev/null; then
   rm -f -- /usr/local/sbin/hdm_desktop_control.py
