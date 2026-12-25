@@ -13,12 +13,24 @@ HDM_CACHE=${HDM_CACHE:-/var/cache/hdm}
 HDM_LOG_DIR=${HDM_LOG_DIR:-/var/log/hdm}
 HDM_LOG_FILE="$HDM_LOG_DIR/hdm.log"
 HDM_LAST_ERROR=''
+hdm_config_permissions() {
+  local dir=$1
+  [[ -d $dir && ! -L $dir ]] || return 1
+  if [[ -f $dir/web-auth.json && ! -L $dir/web-auth.json &&
+        $(stat -c '%u:%G:%a' "$dir/web-auth.json") == 0:hdm-web:640 &&
+        $(stat -c %u "$dir") == 0 ]]; then
+    chgrp hdm-web "$dir" && chmod 0710 "$dir"
+  else
+    chmod 0700 "$dir"
+  fi
+}
 hdm_init() {
   local mode=${1:-write}
   umask 077
   if [[ $EUID -eq 0 && $mode != readonly ]]; then
     mkdir -p "$HDM_ETC" "$HDM_STATE/backups" "$HDM_STATE/transactions" "$HDM_CACHE/downloads" "$HDM_LOG_DIR"
-    chmod 700 "$HDM_ETC" "$HDM_STATE" "$HDM_CACHE" "$HDM_LOG_DIR" 2>/dev/null || :
+    hdm_config_permissions "$HDM_ETC" || return 1
+    chmod 700 "$HDM_STATE" "$HDM_CACHE" "$HDM_LOG_DIR" 2>/dev/null || :
   fi
   if [[ -f $HDM_ETC/config.conf ]]; then
     # Config keys must be allow-listed and parsed as plain data, never source executable user config.

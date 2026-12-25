@@ -22,6 +22,29 @@ SPEC.loader.exec_module(console_admin)
 
 
 class ConsoleAdminTests(unittest.TestCase):
+    def test_overview_exit_is_read_only(self):
+        out=io.StringIO()
+        with patch.object(console_admin,"ensure_root"), patch.object(console_admin,"read_env",return_value={
+            "HDM_WEB_BASE_PATH":"/hdm","HDM_WEB_HOST":"127.0.0.1"}), patch.object(
+            console_admin,"auth_data",return_value={"username":"admin","password_hash":"private-value"}), patch.object(
+            console_admin,"service_is_active",return_value=False), patch("builtins.input",return_value="0"), patch.object(
+            console_admin,"configure") as configure, redirect_stdout(out):
+            self.assertEqual(console_admin.overview(),0)
+            configure.assert_not_called()
+        self.assertIn("127.0.0.1:8765/hdm/",out.getvalue())
+        self.assertIn("admin",out.getvalue())
+        self.assertNotIn("private-value",out.getvalue())
+
+    def test_repair_traversal_only(self):
+        from types import SimpleNamespace
+        with patch.object(console_admin,"auth_data"), patch.object(console_admin.grp,"getgrnam",
+                return_value=SimpleNamespace(gr_gid=123)), patch.object(Path,"lstat",
+                return_value=SimpleNamespace(st_uid=0,st_mode=0o40700)), patch.object(
+                console_admin.os,"chown") as chown, patch.object(console_admin.os,"chmod") as chmod:
+            console_admin.repair_directory()
+            chown.assert_called_once_with(Path("/etc/hdm"),0,123)
+            chmod.assert_called_once_with(Path("/etc/hdm"),0o710)
+
     def test_password_record_is_compatible_with_api_verifier(self):
         record = console_admin.make_auth("admin.user", "a-strong-console-password")
         with tempfile.TemporaryDirectory() as tmp:

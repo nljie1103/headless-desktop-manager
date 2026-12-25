@@ -15,6 +15,18 @@ grep -q 'HDM Headless Desktop Manager' "$TMP/menu.out"
 grep -q '1. 安装 HDM' "$TMP/menu.out"
 grep -q '4. 卸载 HDM' "$TMP/menu.out"
 bash "$ROOT/tests/test-simple-menu.sh"
+(
+  source "$ROOT/core/common.sh"
+  mkdir -p "$TMP/permissions"
+  touch "$TMP/permissions/web-auth.json"
+  stat() { if [[ $2 == %u ]]; then echo 0; else echo 0:hdm-web:640; fi; }
+  chgrp() { [[ $1 == hdm-web ]]; }
+  hdm_config_permissions "$TMP/permissions"
+  [[ $(command stat -c %a "$TMP/permissions") == 710 ]]
+  rm "$TMP/permissions/web-auth.json"
+  hdm_config_permissions "$TMP/permissions"
+  [[ $(command stat -c %a "$TMP/permissions") == 700 ]]
+)
 python3 "$ROOT/tests/unit/test_release.py"
 bash "$ROOT/tests/unit/test_release_download_fallback.sh"
 python3 "$ROOT/tests/unit/test_archive.py"

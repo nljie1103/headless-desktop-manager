@@ -185,7 +185,9 @@ bash -n "$SOURCE/hdm.sh"
 python3 "$SOURCE/scripts/verify-menus.py" >/dev/null
 TARGET="/opt/hdm/releases/v$VERSION"
 mkdir -p /opt/hdm/releases /etc/hdm /var/lib/hdm /var/cache/hdm /var/log/hdm
-chmod 700 /etc/hdm /var/lib/hdm /var/cache/hdm /var/log/hdm
+[[ ! -L /etc/hdm ]] || exit 1
+if [[ ! -f /etc/hdm/web-auth.json ]]; then chmod 700 /etc/hdm; fi
+chmod 700 /var/lib/hdm /var/cache/hdm /var/log/hdm
 if [[ -e $TARGET ]]; then
   [[ -f $TARGET/hdm.sh && -f $TARGET/VERSION && $(cat "$TARGET/VERSION") == "$VERSION" ]] || {
     echo "现有 HDM v$VERSION 目录不完整，拒绝覆盖。" >&2

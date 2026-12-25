@@ -707,6 +707,7 @@ async function connectDesktop() {
     if (!desktopScreen.value) throw new Error('桌面显示区域尚未准备好')
     const websocketUrl = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + appPath('/api/v1/desktop/ws')
     const client = new RFB(desktopScreen.value, websocketUrl, {
+      shared: true,
       wsProtocols: ['binary', 'hdm-ticket.' + session.ticket],
     })
     client.scaleViewport = true

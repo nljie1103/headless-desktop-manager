@@ -329,6 +329,11 @@ if [[ -f $ROOT/web/install-system-agent.sh && -f $ROOT/web/backend/privileged/hd
   bash "$ROOT/web/install-system-agent.sh" hdm-web
 fi
 
+# Verify traversal as the actual service user before starting the restart loop.
+runuser -u hdm-web -- /usr/bin/test -r /etc/hdm/web-auth.json || {
+  echo "hdm-web 无法读取认证文件，请检查 /etc/hdm 的 0710 和 web-auth.json 的 0640 权限。" >&2
+  exit 1
+}
 systemctl daemon-reload
 systemctl enable hdm-web.service
 

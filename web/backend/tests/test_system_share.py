@@ -39,6 +39,13 @@ class SystemTests(unittest.TestCase):
             with patch.object(bridge,"run",side_effect=values), self.assertRaises(ValueError):
                 bridge.seat(SYSTEM)
 
+    def test_single_capture_display(self):
+        bridge.check_capture([[b"DISPLAY=:1.0"]],":1")
+        bridge.check_capture([[b"DISPLAY=:1"]],":1")
+        for servers in [[],[[]],[[b"DISPLAY=:10"]],[[b"DISPLAY=:1"],[b"DISPLAY=:1"]]]:
+            with self.assertRaisesRegex(ValueError,"capture"):
+                bridge.check_capture(servers,":1")
+
     def test_output(self):
         with patch.object(bridge,"run",return_value="Monitors: 2\n0: HDMI-1\n1: HDMI-2"), self.assertRaises(ValueError):
             bridge.check_output("keep")

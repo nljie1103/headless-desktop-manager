@@ -315,7 +315,74 @@ def display_address(values: dict[str, str]) -> tuple[str, bool]:
     return host, False
 
 
-def configure(first_run: bool = False) -> int:
+def diagnose():
+    try:
+        subprocess.run(["/usr/bin/systemctl","show",SERVICE,"-p","ActiveState","-p","Result",
+                        "-p","ExecMainStatus","-p","NRestarts"],timeout=5,check=False)
+        logs=subprocess.run(["/usr/bin/journalctl","-u",SERVICE,"-n","50","--no-pager","-o","cat"],
+                            capture_output=True,text=True,timeout=5).stdout
+        for pattern,hint in [("address already in use","端口被占用，请检查监听进程。"),
+                             ("Cannot assign requested address","监听地址不属于当前主机。"),
+                             ("Permission denied","请检查服务账户对安装目录和认证文件的权限。"),
+                             ("ModuleNotFoundError","后端依赖缺失，请重新安装控制台服务。"),
+                             ("start-limit-hit","服务触发了启动频率限制。"),
+                             ("CHDIR","服务工作目录不存在或不可访问。"),
+                             ("Failed at step EXEC","启动脚本或虚拟环境不可执行。")]:
+            if pattern.lower() in logs.lower():
+                print(hint)
+                break
+    except (OSError,subprocess.SubprocessError):
+        pass
+    print("详细日志请运行 journalctl -u hdm-web.service -n 40 --no-pager")
+
+
+def repair_directory():
+    # Validate the installed auth record before granting group traversal.
+    auth_data()
+    directory=AUTH_FILE.parent
+    info=directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+        raise RuntimeError("控制台配置目录所有者或权限异常，拒绝自动修改。")
+    os.chown(directory,0,grp.getgrnam("hdm-web").gr_gid)
+    os.chmod(directory,0o710)
+
+
+def overview():
+    ensure_root()
+    while True:
+        values=read_env()
+        auth=auth_data()
+        address,_=display_address(values)
+        port=int(values.get("HDM_WEB_PORT","8765"))
+        path=values.get("HDM_WEB_BASE_PATH","").rstrip("/")
+        host=values.get("HDM_WEB_HOST","127.0.0.1")
+        ok=service_is_active() and service_healthy(host,port,path,1)
+        print(f"\nHDM控制台地址：http://{address}:{port}{path}/")
+        print("用户名："+auth["username"])
+        print("密码：已设置（仅保存哈希，重置后显示一次）")
+        print("服务状态："+("健康" if ok else "未通过健康检查"))
+        print("1. 更改配置\n2. 单独重置密码\n3. 修复目录权限并重启服务\n0. 退出")
+        action=input("请选择 > ").strip()
+        if action in ("0","","q","Q"):
+            return 0
+        if action=="1":
+            return configure()
+        if action=="2" and input("生成随机密码并注销现有会话？[y/N] ").lower()=="y":
+            return configure(reset_only=True)
+        if action=="3":
+            try:
+                repair_directory()
+                subprocess.run(["/usr/bin/systemctl","daemon-reload"],check=True,timeout=20)
+                subprocess.run(["/usr/bin/systemctl","reset-failed",SERVICE],timeout=10,check=False)
+                restart_service()
+                if not service_healthy(host,port,path):
+                    diagnose()
+            except (RuntimeError,OSError,subprocess.SubprocessError) as exc:
+                print(exc)
+                diagnose()
+
+
+def configure(first_run: bool = False, reset_only: bool = False) -> int:
     ensure_root()
     try:
         unit_info = SERVICE_UNIT.lstat()
@@ -338,64 +405,72 @@ def configure(first_run: bool = False) -> int:
         print("HDM Web 控制台首次配置已经完成。")
         return 0
 
-    print("\nHDM Web 控制台首次设置" if first_run else "\nHDM Web 控制台配置")
-    print("1. 映射到公网（监听所有 IPv4 网卡）")
-    print("2. 只在内网访问（绑定内网 IPv4；没有内网地址时仅本机访问）")
-    current_mode = "1" if current_host == "0.0.0.0" else "2"
-    mode_default = "2" if first_run else current_mode
-    raw_mode = input(f"请选择访问模式 [{mode_default}]: ").strip() or mode_default
-    if raw_mode not in {"1", "2"}:
-        raise ValueError("访问模式只能选择 1 或 2。")
-    host = "0.0.0.0" if raw_mode == "1" else detect_private_ipv4()
+    if reset_only:
+        service_active=service_is_active()
+        host,port,access_path=current_host,current_port,values.get("HDM_WEB_BASE_PATH","")
+        advertise_host=values.get("HDM_WEB_ADVERTISE_HOST","")
+        username,password=current_username,secrets.token_urlsafe(20)
+    else:
+        print("\nHDM Web 控制台首次设置" if first_run else "\nHDM Web 控制台配置")
+        print("1. 映射到公网（监听所有 IPv4 网卡）")
+        print("2. 只在内网访问（绑定内网 IPv4；没有内网地址时仅本机访问）")
+        current_mode = "1" if current_host == "0.0.0.0" else "2"
+        mode_default = "2" if first_run else current_mode
+        raw_mode = input(f"请选择访问模式 [{mode_default}]: ").strip() or mode_default
+        if raw_mode=="0":
+            return 0
+        if raw_mode not in {"1", "2"}:
+            raise ValueError("访问模式只能选择 1 或 2。")
+        host = "0.0.0.0" if raw_mode == "1" else detect_private_ipv4()
 
-    service_active = service_is_active()
-    while True:
-        raw_port = input(f"控制台端口 [{8765 if first_run else current_port}]: ").strip()
-        try:
-            port = (8765 if first_run else current_port) if not raw_port else int(raw_port)
-        except ValueError:
-            print("端口必须为数字，请重新输入。")
-            continue
-        if not PORT_MIN <= port <= PORT_MAX:
-            print(f"端口必须在 {PORT_MIN}–{PORT_MAX} 之间，请重新输入。")
-            continue
-        if port != current_port or not service_active:
+        service_active = service_is_active()
+        while True:
+            raw_port = input(f"控制台端口 [{8765 if first_run else current_port}]: ").strip()
             try:
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                    probe.bind(("0.0.0.0", port))
-            except OSError:
-                print(f"端口 {port} 已被占用或无法绑定，请选择其他端口。")
+                port = (8765 if first_run else current_port) if not raw_port else int(raw_port)
+            except ValueError:
+                print("端口必须为数字，请重新输入。")
                 continue
-        break
+            if not PORT_MIN <= port <= PORT_MAX:
+                print(f"端口必须在 {PORT_MIN}–{PORT_MAX} 之间，请重新输入。")
+                continue
+            if port != current_port or not service_active:
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                        probe.bind(("0.0.0.0", port))
+                except OSError:
+                    print(f"端口 {port} 已被占用或无法绑定，请选择其他端口。")
+                    continue
+            break
 
-    current_advertise_host = values.get("HDM_WEB_ADVERTISE_HOST", "")
-    address_default = current_advertise_host or "自动检测"
-    raw_advertise_host = input(f"访问地址（IPv4 或域名，输入 auto 自动检测） [{address_default}]: ").strip()
-    advertise_host = normalize_advertise_host(raw_advertise_host) if raw_advertise_host else current_advertise_host
+        current_advertise_host = values.get("HDM_WEB_ADVERTISE_HOST", "")
+        address_default = current_advertise_host or "自动检测"
+        raw_advertise_host = input(f"访问地址（IPv4 或域名，输入 auto 自动检测） [{address_default}]: ").strip()
+        advertise_host = normalize_advertise_host(raw_advertise_host) if raw_advertise_host else current_advertise_host
 
-    path_default = current_path
-    raw_path = input(f"访问目录（URL 路径，不含前后斜杠） [{path_default.lstrip('/')}]: ").strip()
-    access_path = normalize_access_path(raw_path or path_default)
+        path_default = current_path
+        raw_path = input(f"访问目录（URL 路径，不含前后斜杠） [{path_default.lstrip('/')}]: ").strip()
+        access_path = normalize_access_path(raw_path or path_default)
 
-    if first_run:
-        # Any incomplete setup is a first-run setup, even when /etc/hdm
-        # survived a previous uninstall with legacy/stale FRESH=0 metadata.
-        username_default = random_username()
-        password_default = secrets.token_urlsafe(18)
-    else:
-        username_default = current_username
-        password_default = ""
+        if first_run:
+            # Any incomplete setup is a first-run setup, even when /etc/hdm
+            # survived a previous uninstall with legacy/stale FRESH=0 metadata.
+            username_default = random_username()
+            password_default = secrets.token_urlsafe(18)
+        else:
+            username_default = current_username
+            password_default = ""
 
-    raw_username = input(f"登录用户名 [{username_default}]: ").strip()
-    username = raw_username or username_default
-    if not USERNAME_RE.fullmatch(username):
-        raise ValueError("用户名必须为 3–32 位字母、数字、点、下划线或连字符。")
+        raw_username = input(f"登录用户名 [{username_default}]: ").strip()
+        username = raw_username or username_default
+        if not USERNAME_RE.fullmatch(username):
+            raise ValueError("用户名必须为 3–32 位字母、数字、点、下划线或连字符。")
 
-    if first_run:
-        raw_password = input(f"登录密码 [{password_default}]: ")
-        password = raw_password or password_default
-    else:
-        password = input("新登录密码（留空表示保持现有密码）: ")
+        if first_run:
+            raw_password = input(f"登录密码 [{password_default}]: ")
+            password = raw_password or password_default
+        else:
+            password = input("新登录密码（留空表示保持现有密码）: ")
 
     if password:
         new_auth = make_auth(username, password)
@@ -412,7 +487,7 @@ def configure(first_run: bool = False) -> int:
         or bool(password)
         or not setup_complete
     )
-    if not changed:
+    if not changed and service_active and service_healthy(host,port,access_path,1):
         print("配置没有变化。")
         return 0
 
@@ -426,7 +501,7 @@ def configure(first_run: bool = False) -> int:
     values["HDM_WEB_PORT"] = str(port)
     values["HDM_WEB_BASE_PATH"] = access_path
     values["HDM_WEB_ADVERTISE_HOST"] = advertise_host
-    values["HDM_WEB_COOKIE_SECURE"] = "0"
+    values.setdefault("HDM_WEB_COOKIE_SECURE","0")
     # Keep first-run state pending until the final URL and credentials have
     # actually been printed. If the terminal is interrupted, hdm can resume.
     values["HDM_WEB_SETUP_COMPLETE"] = "0" if first_run else "1"
@@ -434,11 +509,13 @@ def configure(first_run: bool = False) -> int:
 
     try:
         write_auth(new_auth)
-        write_env(values)
+        if not reset_only:
+            write_env(values)
         restart_service()
         if not service_healthy(host, port, access_path):
             raise RuntimeError("Web 控制台重启后健康检查未通过。")
     except BaseException as original_error:
+        print(f"配置失败：{original_error}",file=sys.stderr)
         restore_file(AUTH_FILE, old_auth, stat.S_IMODE(auth_info.st_mode), auth_info.st_uid, auth_info.st_gid)
         restore_file(ENV_FILE, old_env, stat.S_IMODE(env_info.st_mode), env_info.st_uid, env_info.st_gid)
         try:
@@ -452,6 +529,7 @@ def configure(first_run: bool = False) -> int:
             raise RuntimeError(
                 "新配置未生效，旧配置文件已恢复；但服务恢复检查失败，请检查 systemctl status hdm-web.service。"
             ) from rollback_error
+        diagnose()
         raise original_error
 
     address, public_ip_detected = display_address(values)
@@ -529,11 +607,13 @@ def main() -> int:
             return initialize_dev(args.auth_file)
         if args.initialize:
             return initialize()
+        ensure_root()
+        repair_directory()
         if args.first_run:
             return configure(first_run=True)
         if ENV_FILE.exists() and read_env().get("HDM_WEB_SETUP_COMPLETE") != "1":
             return configure(first_run=True)
-        return configure()
+        return overview()
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return fail(str(exc))
     except (EOFError, KeyboardInterrupt):

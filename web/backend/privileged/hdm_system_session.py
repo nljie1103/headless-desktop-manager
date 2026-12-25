@@ -61,6 +61,11 @@ def seat(profile):
     return sid,name,uid,display.split(".")[0]
 
 
+def check_capture(servers, display):
+    expected=b"DISPLAY="+display.encode()
+    check(len(servers)==1 and servers[0] in ([expected],[expected+b".0"]),"capture")
+
+
 def rustdesk_display(display):
     """Check only the local user's packaged capture server, never another user's environment."""
     servers=[]
@@ -79,7 +84,7 @@ def rustdesk_display(display):
             servers.append([item for item in values if item.startswith(b"DISPLAY=")])
         except FileNotFoundError:
             continue
-    check(len(servers)==1 and servers[0] in ([b"DISPLAY="+display.encode()],[b"DISPLAY="+display.encode()+b".0"]),"capture")
+    check_capture(servers,display)
 
 
 def check_output(output):
@@ -114,7 +119,7 @@ def export(display,desktop,output):
     sock=BASE/"user/rfb.sock"
     process=subprocess.Popen(["/usr/bin/X0tigervnc","-display",display,"-localhost","-rfbport","-1",
                               "-rfbunixpath",str(sock),"-rfbunixmode","0660","-SecurityTypes","None",
-                              "-QueryConnect","1","-QueryConnectTimeout","30","-AlwaysShared","1"])
+                              "-QueryConnect","1","-QueryConnectTimeout","30","-AlwaysShared","1","-AcceptKeyEvents","1","-AcceptPointerEvents","1"])
     try:
         while process.poll() is None:
             rustdesk_display(display)
